@@ -53,8 +53,8 @@ class QuickBokmuApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("나이스 간편 복무·출장 상신 (NEIS Quick Pass)")
-        self.geometry("680x760")
-        self.minsize(640, 690)
+        self.geometry("680x640")
+        self.minsize(640, 590)
         self._apply_window_icon()
 
         self.style = ttk.Style()
@@ -128,33 +128,33 @@ class QuickBokmuApp(tk.Tk):
 
     def _build_notebook(self):
         self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        self.notebook.pack(fill=tk.X, expand=False, padx=10, pady=(8, 4))
 
-        self.tab_bokmu = ttk.Frame(self.notebook, padding=12)
+        self.tab_bokmu = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.tab_bokmu, text=" 📋 복무 ")
         self._init_bokmu_tab()
 
-        self.tab_special = ttk.Frame(self.notebook, padding=12)
-        self.notebook.add(self.tab_special, text=" 🎁 특별휴가 ")
-        self._init_special_tab()
-
-        self.tab_overtime = ttk.Frame(self.notebook, padding=12)
+        self.tab_overtime = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.tab_overtime, text=" ⏰ 초과근무 ")
         self._init_overtime_tab()
 
-        self.tab_41 = ttk.Frame(self.notebook, padding=12)
+        self.tab_41 = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.tab_41, text=" 📚 41조연수 ")
         self._init_41_tab()
 
-        self.tab_chuljang = ttk.Frame(self.notebook, padding=12)
+        self.tab_chuljang = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.tab_chuljang, text=" 🚗 출장 ")
         self._init_chuljang_tab()
 
-        self.tab_schedule = ttk.Frame(self.notebook, padding=12)
+        self.tab_special = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(self.tab_special, text=" 🎁 특별휴가 ")
+        self._init_special_tab()
+
+        self.tab_schedule = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.tab_schedule, text=" 🕒 일과표 ")
         self._init_schedule_tab()
 
-        self.tab_settings = ttk.Frame(self.notebook, padding=12)
+        self.tab_settings = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.tab_settings, text=" ⚙️ 설정 ")
         self._init_settings_tab()
 
@@ -235,7 +235,7 @@ class QuickBokmuApp(tk.Tk):
 
         # 7. 실행 버튼
         act_frame = ttk.Frame(t)
-        act_frame.pack(fill=tk.X, pady=15)
+        act_frame.pack(fill=tk.X, pady=(10, 2))
         ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("복무", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         submit_btn = tk.Button(
             act_frame,
@@ -402,7 +402,7 @@ class QuickBokmuApp(tk.Tk):
         ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋)", foreground="#7F8C8D").pack(side=tk.LEFT)
 
         act_frame = ttk.Frame(t)
-        act_frame.pack(fill=tk.X, pady=15)
+        act_frame.pack(fill=tk.X, pady=(10, 2))
         ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("특별휴가", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         tk.Button(
             act_frame,
@@ -432,7 +432,7 @@ class QuickBokmuApp(tk.Tk):
     def _init_overtime_tab(self):
         t = self.tab_overtime
 
-        self.ot_tpl_frame = ttk.LabelFrame(t, text=" 빠른 선택 (퇴근시각 기준 · 1시간 공제 포함) ", padding=8)
+        self.ot_tpl_frame = ttk.LabelFrame(t, text=" 빠른 선택 (퇴근시각 기준) ", padding=8)
         self.ot_tpl_frame.pack(fill=tk.X, pady=(0, 10))
         self._build_overtime_buttons()
 
@@ -469,7 +469,7 @@ class QuickBokmuApp(tk.Tk):
         self.ot_em.pack(side=tk.LEFT)
 
         we = self.schedule_data.get("work_end", "16:00")
-        self._set_ot_time(we, engine.add_minutes_hm(we, 180))
+        self._set_ot_time(we, engine.add_minutes_hm(we, 120))
 
         r_frame = ttk.Frame(t)
         r_frame.pack(fill=tk.X, pady=6)
@@ -485,7 +485,7 @@ class QuickBokmuApp(tk.Tk):
         ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋)", foreground="#7F8C8D").pack(side=tk.LEFT)
 
         act_frame = ttk.Frame(t)
-        act_frame.pack(fill=tk.X, pady=15)
+        act_frame.pack(fill=tk.X, pady=(10, 2))
         ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("초과근무", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         tk.Button(
             act_frame,
@@ -502,11 +502,11 @@ class QuickBokmuApp(tk.Tk):
         we = self.schedule_data.get("work_end", "16:00")
         row = ttk.Frame(self.ot_tpl_frame)
         row.pack(fill=tk.X)
-        for net_h in (1, 2, 3, 4):
-            end_t = engine.add_minutes_hm(we, (net_h + 1) * 60)
+        for h in (1, 2, 3, 4):
+            end_t = engine.add_minutes_hm(we, h * 60)
             ttk.Button(
                 row,
-                text=f"실 {net_h}시간 ({we}~{end_t})",
+                text=f"{h}시간 ({we}~{end_t})",
                 command=lambda s=we, e=end_t: self._apply_ot_tpl(s, e),
             ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
 
@@ -575,7 +575,7 @@ class QuickBokmuApp(tk.Tk):
         ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋)", foreground="#7F8C8D").pack(side=tk.LEFT)
 
         act_frame = ttk.Frame(t)
-        act_frame.pack(fill=tk.X, pady=15)
+        act_frame.pack(fill=tk.X, pady=(10, 2))
         ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("41조연수", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         tk.Button(
             act_frame,
@@ -680,7 +680,7 @@ class QuickBokmuApp(tk.Tk):
         ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋)", foreground="#7F8C8D").pack(side=tk.LEFT)
 
         act_frame = ttk.Frame(t)
-        act_frame.pack(fill=tk.X, pady=15)
+        act_frame.pack(fill=tk.X, pady=(10, 2))
         ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("출장", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         submit_btn = tk.Button(
             act_frame,
@@ -990,7 +990,7 @@ class QuickBokmuApp(tk.Tk):
     # ─────────────────────────────────────────────────────────────
     def _build_status_panel(self):
         panel = ttk.LabelFrame(self, text=" 진행 상황 및 로그 ", padding=8)
-        panel.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
+        panel.pack(fill=tk.BOTH, expand=True, padx=10, pady=(2, 8))
 
         # 5단계 시각적 스텝 표시기
         step_frame = ttk.Frame(panel)
