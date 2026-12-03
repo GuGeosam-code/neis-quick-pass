@@ -717,9 +717,11 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                 await modal.wait_for(state="visible", timeout=10000)
 
                 prog(56, 2, "출장 날짜 및 시간 입력 중...")
-                cb("📅 출장 날짜 및 시간 입력 중...")
-                await fill_text(page, modal.locator("input[aria-label*='시작일자']").first, params["date"])
-                await fill_text(page, modal.locator("input[aria-label*='종료일자']").first, params["date"])
+                cb("📅 출장 기간 및 시간 입력 중...")
+                start_date = params.get("start_date") or params["date"]
+                end_date = params.get("end_date") or start_date
+                await fill_text(page, modal.locator("input[aria-label*='시작일자']").first, start_date)
+                await fill_text(page, modal.locator("input[aria-label*='종료일자']").first, end_date)
 
                 start_hm = round_to_step(params["start_hm"])
                 end_hm = round_to_step(params["end_hm"])
@@ -735,19 +737,29 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                 kind_combo = modal.locator("div[role='combobox'][aria-label*='출장종류']").first
                 await select_combo(page, kind_combo, params["kind"])
 
-                cb("⏱️ 단시간 출장 일수(0일) 자동 보정...")
+                cb("⏱️ 출장 일수·시간 자동 보정...")
+                try:
+                    d_s = datetime.strptime(start_date, "%Y-%m-%d").date()
+                    d_e = datetime.strptime(end_date, "%Y-%m-%d").date()
+                    span_days = max(1, (d_e - d_s).days + 1)
+                except Exception:
+                    span_days = 1
+
                 t_start = int(sh) * 60 + int(sm)
                 t_end = int(eh) * 60 + int(em)
                 diff = max(0, t_end - t_start)
                 calc_h = diff // 60
                 calc_m = diff % 60
-                is_all_day = diff >= 420
 
                 day_inp = modal.locator("input[aria-label*='신청시간  일']").first
                 hour_inp = modal.locator("input[aria-label*='신청시간  시간']").first
                 min_inp = modal.locator("input[aria-label*='신청시간  분']").first
 
-                if is_all_day:
+                if span_days > 1:
+                    await fill_text(page, day_inp, str(span_days))
+                    await fill_text(page, hour_inp, "0")
+                    await fill_text(page, min_inp, "0")
+                elif diff >= 420:
                     await fill_text(page, day_inp, "1")
                     await fill_text(page, hour_inp, "0")
                     await fill_text(page, min_inp, "0")

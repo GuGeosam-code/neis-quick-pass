@@ -5,6 +5,7 @@
 - 학교별 일과표(schedule.json) 기반 교시별 원클릭 복무/출장 시간 자동 완성
 - 개인정보 하드코딩 배제, %LOCALAPPDATA%\neis-automation 및 Windows 자격 증명 관리자(Keyring) 연동
 """
+import calendar
 import json
 import os
 import re
@@ -47,6 +48,120 @@ def find_office_by_url(url: str) -> str:
         if u == url:
             return office
     return "대전광역시교육청"
+
+
+class CalendarPopup(tk.Toplevel):
+    """외부 패키지 없이 표준 calendar 모듈로 동작하는 미니 달력 팝업"""
+    def __init__(self, master, target_var: tk.StringVar, anchor_widget=None, sync_end_var: tk.StringVar = None):
+        super().__init__(master)
+        self.target_var = target_var
+        self.sync_end_var = sync_end_var
+        self.title("날짜 선택")
+        self.resizable(False, False)
+        self.transient(master)
+        self.grab_set()
+        self.configure(bg="#FFFFFF", padx=8, pady=8)
+
+        try:
+            cur = datetime.strptime(target_var.get().strip(), "%Y-%m-%d").date()
+        except Exception:
+            cur = datetime.now().date()
+        self.year = cur.year
+        self.month = cur.month
+        self.selected_date = cur
+
+        self._build_ui()
+        self._render_days()
+
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.update_idletasks()
+        if anchor_widget is not None:
+            x = anchor_widget.winfo_rootx()
+            y = anchor_widget.winfo_rooty() + anchor_widget.winfo_height() + 4
+            self.geometry(f"+{x}+{y}")
+
+    def _build_ui(self):
+        nav = tk.Frame(self, bg="#FFFFFF")
+        nav.pack(fill=tk.X, pady=(0, 6))
+        tk.Button(nav, text="◀", width=3, relief="flat", bg="#ECF0F1", command=self._prev_month).pack(side=tk.LEFT)
+        self.ym_lbl = tk.Label(nav, text="", font=("맑은 고딕", 10, "bold"), bg="#FFFFFF", fg="#2C3E50")
+        self.ym_lbl.pack(side=tk.LEFT, expand=True)
+        tk.Button(nav, text="▶", width=3, relief="flat", bg="#ECF0F1", command=self._next_month).pack(side=tk.RIGHT)
+
+        self.grid_frame = tk.Frame(self, bg="#FFFFFF")
+        self.grid_frame.pack()
+
+        footer = tk.Frame(self, bg="#FFFFFF")
+        footer.pack(fill=tk.X, pady=(6, 0))
+        tk.Button(footer, text="오늘 선택", font=("맑은 고딕", 8, "bold"), bg="#D6EAF8", fg="#1B4F72", relief="flat",
+                  command=lambda: self._pick(datetime.now().date())).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        tk.Button(footer, text="닫기", font=("맑은 고딕", 8), bg="#ECEFF1", relief="flat",
+                  command=self.destroy).pack(side=tk.RIGHT, padx=(3, 0))
+
+    def _prev_month(self):
+        if self.month == 1:
+            self.year -= 1
+            self.month = 12
+        else:
+            self.month -= 1
+        self._render_days()
+
+    def _next_month(self):
+        if self.month == 12:
+            self.year += 1
+            self.month = 1
+        else:
+            self.month += 1
+        self._render_days()
+
+    def _render_days(self):
+        for w in self.grid_frame.winfo_children():
+            w.destroy()
+        self.ym_lbl.config(text=f"{self.year}년 {self.month:02d}월")
+
+        weekdays = ["일", "월", "화", "수", "목", "금", "토"]
+        for i, wd in enumerate(weekdays):
+            fg = "#E74C3C" if i == 0 else ("#2980B9" if i == 6 else "#5D6D7E")
+            tk.Label(self.grid_frame, text=wd, width=3, font=("맑은 고딕", 8, "bold"), bg="#FFFFFF", fg=fg).grid(row=0, column=i, pady=(0, 3))
+
+        cal = calendar.Calendar(firstweekday=6)  # 일요일 시작
+        today = datetime.now().date()
+        for r_idx, week in enumerate(cal.monthdatescalendar(self.year, self.month), start=1):
+            for c_idx, d in enumerate(week):
+                in_month = (d.month == self.month)
+                bg = "#FFFFFF"
+                fg = "#BDC3C7" if not in_month else ("#E74C3C" if c_idx == 0 else ("#2980B9" if c_idx == 6 else "#2C3E50"))
+                font = ("맑은 고딕", 9)
+                if d == self.selected_date:
+                    bg = "#2980B9"
+                    fg = "#FFFFFF"
+                    font = ("맑은 고딕", 9, "bold")
+                elif d == today:
+                    bg = "#EBF5FB"
+                    font = ("맑은 고딕", 9, "bold")
+                tk.Button(
+                    self.grid_frame,
+                    text=str(d.day),
+                    width=3,
+                    relief="flat",
+                    bg=bg,
+                    fg=fg,
+                    font=font,
+                    activebackground="#AED6F1",
+                    command=lambda picked=d: self._pick(picked),
+                ).grid(row=r_idx, column=c_idx, padx=1, pady=1)
+
+    def _pick(self, d):
+        val = d.strftime("%Y-%m-%d")
+        self.target_var.set(val)
+        if self.sync_end_var is not None:
+            try:
+                cur_end = datetime.strptime(self.sync_end_var.get().strip(), "%Y-%m-%d").date()
+                if cur_end < d:
+                    self.sync_end_var.set(val)
+            except Exception:
+                self.sync_end_var.set(val)
+        self.destroy()
 
 
 class QuickBokmuApp(tk.Tk):
@@ -158,6 +273,15 @@ class QuickBokmuApp(tk.Tk):
         self.notebook.add(self.tab_settings, text=" ⚙️ 설정 ")
         self._init_settings_tab()
 
+    def _open_calendar(self, target_var: tk.StringVar, anchor_widget=None, sync_end_var: tk.StringVar = None):
+        CalendarPopup(self, target_var, anchor_widget=anchor_widget, sync_end_var=sync_end_var)
+
+    def _add_cal_btn(self, parent, target_var: tk.StringVar, sync_end_var: tk.StringVar = None):
+        btn = ttk.Button(parent, text="📅", width=3)
+        btn.configure(command=lambda b=btn: self._open_calendar(target_var, anchor_widget=b, sync_end_var=sync_end_var))
+        btn.pack(side=tk.LEFT, padx=(2, 4))
+        return btn
+
     def _check_initial_setup(self):
         """최초 실행 시 인증서/암호가 미설정이면 설정 탭을 자동으로 오픈"""
         cert = self.config_data.get("cert_name", "").strip()
@@ -190,7 +314,8 @@ class QuickBokmuApp(tk.Tk):
         d_frame.pack(fill=tk.X, pady=4)
         ttk.Label(d_frame, text="신청 일자:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
         self.bokmu_date = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
-        ttk.Entry(d_frame, textvariable=self.bokmu_date, width=15).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Entry(d_frame, textvariable=self.bokmu_date, width=12).pack(side=tk.LEFT)
+        self._add_cal_btn(d_frame, self.bokmu_date)
         ttk.Button(d_frame, text="오늘", command=lambda: self.bokmu_date.set(datetime.now().strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
         ttk.Button(d_frame, text="내일", command=lambda: self.bokmu_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
 
@@ -366,9 +491,11 @@ class QuickBokmuApp(tk.Tk):
         today = datetime.now().strftime("%Y-%m-%d")
         self.sp_start_date = tk.StringVar(value=today)
         self.sp_end_date = tk.StringVar(value=today)
-        ttk.Entry(d_frame, textvariable=self.sp_start_date, width=12).pack(side=tk.LEFT)
-        ttk.Label(d_frame, text=" ~ ").pack(side=tk.LEFT, padx=3)
-        ttk.Entry(d_frame, textvariable=self.sp_end_date, width=12).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Entry(d_frame, textvariable=self.sp_start_date, width=11).pack(side=tk.LEFT)
+        self._add_cal_btn(d_frame, self.sp_start_date, sync_end_var=self.sp_end_date)
+        ttk.Label(d_frame, text="~").pack(side=tk.LEFT, padx=2)
+        ttk.Entry(d_frame, textvariable=self.sp_end_date, width=11).pack(side=tk.LEFT, padx=(4, 0))
+        self._add_cal_btn(d_frame, self.sp_end_date)
         ttk.Button(d_frame, text="오늘", command=lambda: (self.sp_start_date.set(datetime.now().strftime("%Y-%m-%d")), self.sp_end_date.set(datetime.now().strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
         ttk.Button(d_frame, text="내일", command=lambda: (self.sp_start_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")), self.sp_end_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
 
@@ -447,7 +574,8 @@ class QuickBokmuApp(tk.Tk):
         d_frame.pack(fill=tk.X, pady=4)
         ttk.Label(d_frame, text="초과근무일:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
         self.ot_date = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
-        ttk.Entry(d_frame, textvariable=self.ot_date, width=15).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Entry(d_frame, textvariable=self.ot_date, width=12).pack(side=tk.LEFT)
+        self._add_cal_btn(d_frame, self.ot_date)
         ttk.Button(d_frame, text="오늘", command=lambda: self.ot_date.set(datetime.now().strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
         ttk.Button(d_frame, text="내일", command=lambda: self.ot_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
 
@@ -549,9 +677,11 @@ class QuickBokmuApp(tk.Tk):
         today = datetime.now().strftime("%Y-%m-%d")
         self.f41_start_date = tk.StringVar(value=today)
         self.f41_end_date = tk.StringVar(value=today)
-        ttk.Entry(d_frame, textvariable=self.f41_start_date, width=12).pack(side=tk.LEFT)
-        ttk.Label(d_frame, text=" ~ ").pack(side=tk.LEFT, padx=3)
-        ttk.Entry(d_frame, textvariable=self.f41_end_date, width=12).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Entry(d_frame, textvariable=self.f41_start_date, width=11).pack(side=tk.LEFT)
+        self._add_cal_btn(d_frame, self.f41_start_date, sync_end_var=self.f41_end_date)
+        ttk.Label(d_frame, text="~").pack(side=tk.LEFT, padx=2)
+        ttk.Entry(d_frame, textvariable=self.f41_end_date, width=11).pack(side=tk.LEFT, padx=(4, 0))
+        self._add_cal_btn(d_frame, self.f41_end_date)
         ttk.Button(d_frame, text="오늘", command=lambda: (self.f41_start_date.set(datetime.now().strftime("%Y-%m-%d")), self.f41_end_date.set(datetime.now().strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
         ttk.Button(d_frame, text="내일", command=lambda: (self.f41_start_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")), self.f41_end_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
 
@@ -632,11 +762,17 @@ class QuickBokmuApp(tk.Tk):
 
         d_frame = ttk.Frame(t)
         d_frame.pack(fill=tk.X, pady=4)
-        ttk.Label(d_frame, text="출장 일자:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
-        self.chuljang_date = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
-        ttk.Entry(d_frame, textvariable=self.chuljang_date, width=15).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(d_frame, text="오늘", command=lambda: self.chuljang_date.set(datetime.now().strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
-        ttk.Button(d_frame, text="내일", command=lambda: self.chuljang_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
+        ttk.Label(d_frame, text="출장 기간:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        today = datetime.now().strftime("%Y-%m-%d")
+        self.chuljang_start_date = tk.StringVar(value=today)
+        self.chuljang_end_date = tk.StringVar(value=today)
+        ttk.Entry(d_frame, textvariable=self.chuljang_start_date, width=11).pack(side=tk.LEFT)
+        self._add_cal_btn(d_frame, self.chuljang_start_date, sync_end_var=self.chuljang_end_date)
+        ttk.Label(d_frame, text="~").pack(side=tk.LEFT, padx=2)
+        ttk.Entry(d_frame, textvariable=self.chuljang_end_date, width=11).pack(side=tk.LEFT, padx=(4, 0))
+        self._add_cal_btn(d_frame, self.chuljang_end_date)
+        ttk.Button(d_frame, text="오늘", command=lambda: (self.chuljang_start_date.set(datetime.now().strftime("%Y-%m-%d")), self.chuljang_end_date.set(datetime.now().strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
+        ttk.Button(d_frame, text="내일", command=lambda: (self.chuljang_start_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")), self.chuljang_end_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
 
         time_frame = ttk.Frame(t)
         time_frame.pack(fill=tk.X, pady=4)
@@ -1122,7 +1258,8 @@ class QuickBokmuApp(tk.Tk):
         else:
             params = {
                 "kind": self.chuljang_kind.get(),
-                "date": self.chuljang_date.get(),
+                "start_date": self.chuljang_start_date.get().strip(),
+                "end_date": self.chuljang_end_date.get().strip(),
                 "start_hm": f"{self.chuljang_sh.get()}:{self.chuljang_sm.get()}",
                 "end_hm": f"{self.chuljang_eh.get()}:{self.chuljang_em.get()}",
                 "place": self.chuljang_place.get(),
