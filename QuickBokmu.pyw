@@ -53,8 +53,8 @@ class QuickBokmuApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("나이스 간편 복무·출장 상신 (NEIS Quick Pass)")
-        self.geometry("630x750")
-        self.minsize(600, 680)
+        self.geometry("680x760")
+        self.minsize(640, 690)
         self._apply_window_icon()
 
         self.style = ttk.Style()
@@ -133,6 +133,10 @@ class QuickBokmuApp(tk.Tk):
         self.tab_bokmu = ttk.Frame(self.notebook, padding=12)
         self.notebook.add(self.tab_bokmu, text=" 📋 복무 ")
         self._init_bokmu_tab()
+
+        self.tab_special = ttk.Frame(self.notebook, padding=12)
+        self.notebook.add(self.tab_special, text=" 🎁 특별휴가 ")
+        self._init_special_tab()
 
         self.tab_overtime = ttk.Frame(self.notebook, padding=12)
         self.notebook.add(self.tab_overtime, text=" ⏰ 초과근무 ")
@@ -299,7 +303,131 @@ class QuickBokmuApp(tk.Tk):
         self.bokmu_reason.set(reason)
 
     # ─────────────────────────────────────────────────────────────
-    # [탭 2] 초과근무 신청 화면 (결재선 기본: 조퇴)
+    # [탭 2] 특별휴가 신청 화면 (가족돌봄휴가 등 · 결재선 기본: 휴가)
+    # ─────────────────────────────────────────────────────────────
+    def _init_special_tab(self):
+        t = self.tab_special
+
+        tpl_frame = ttk.LabelFrame(t, text=" 자주 쓰는 특별휴가 (클릭 시 자동 완성) ", padding=8)
+        tpl_frame.pack(fill=tk.X, pady=(0, 10))
+        ws = self.schedule_data.get("work_start", "08:00")
+        we = self.schedule_data.get("work_end", "16:00")
+        btn_box = ttk.Frame(tpl_frame)
+        btn_box.pack(fill=tk.X)
+        ttk.Button(
+            btn_box,
+            text="자녀 학교행사(유급)",
+            command=lambda: self._apply_special_tpl("가족돌봄휴가(유급)", self.schedule_data.get("work_start", "08:00"), self.schedule_data.get("work_end", "16:00"), "자녀 학교 행사 참석"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        ttk.Button(
+            btn_box,
+            text="자녀 병원진료(유급)",
+            command=lambda: self._apply_special_tpl("가족돌봄휴가(유급)", self.schedule_data.get("work_start", "08:00"), self.schedule_data.get("work_end", "16:00"), "자녀 병원 진료 동행"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        ttk.Button(
+            btn_box,
+            text="가족돌봄(무급)",
+            command=lambda: self._apply_special_tpl("가족돌봄휴가(무급)", self.schedule_data.get("work_start", "08:00"), self.schedule_data.get("work_end", "16:00"), "가족 돌봄"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        ttk.Button(
+            btn_box,
+            text="경조사휴가",
+            command=lambda: self._apply_special_tpl("경조사휴가", self.schedule_data.get("work_start", "08:00"), self.schedule_data.get("work_end", "16:00"), "경조사 참석"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+
+        k_frame = ttk.Frame(t)
+        k_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(k_frame, text="휴가 구분:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.sp_kind = ttk.Combobox(
+            k_frame,
+            values=[
+                "가족돌봄휴가(유급)",
+                "가족돌봄휴가(무급)",
+                "경조사휴가",
+                "학습휴가",
+                "장기재직휴가",
+                "포상휴가",
+                "육아시간",
+                "모성보호시간",
+                "여성보건휴가",
+                "임신검진휴가",
+                "임신검진동행휴가",
+                "기타특별휴가",
+            ],
+            width=24,
+            state="readonly",
+        )
+        self.sp_kind.set("가족돌봄휴가(유급)")
+        self.sp_kind.pack(side=tk.LEFT)
+
+        d_frame = ttk.Frame(t)
+        d_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(d_frame, text="신청 기간:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        today = datetime.now().strftime("%Y-%m-%d")
+        self.sp_start_date = tk.StringVar(value=today)
+        self.sp_end_date = tk.StringVar(value=today)
+        ttk.Entry(d_frame, textvariable=self.sp_start_date, width=12).pack(side=tk.LEFT)
+        ttk.Label(d_frame, text=" ~ ").pack(side=tk.LEFT, padx=3)
+        ttk.Entry(d_frame, textvariable=self.sp_end_date, width=12).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(d_frame, text="오늘", command=lambda: (self.sp_start_date.set(datetime.now().strftime("%Y-%m-%d")), self.sp_end_date.set(datetime.now().strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
+        ttk.Button(d_frame, text="내일", command=lambda: (self.sp_start_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")), self.sp_end_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
+
+        time_frame = ttk.Frame(t)
+        time_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(time_frame, text="신청 시간:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.sp_sh = ttk.Combobox(time_frame, values=HOURS, width=4, state="readonly")
+        self.sp_sm = ttk.Combobox(time_frame, values=MINUTES, width=4, state="readonly")
+        self.sp_sh.pack(side=tk.LEFT)
+        ttk.Label(time_frame, text=":").pack(side=tk.LEFT, padx=2)
+        self.sp_sm.pack(side=tk.LEFT)
+        ttk.Label(time_frame, text=" ~ ").pack(side=tk.LEFT, padx=6)
+        self.sp_eh = ttk.Combobox(time_frame, values=HOURS, width=4, state="readonly")
+        self.sp_em = ttk.Combobox(time_frame, values=MINUTES, width=4, state="readonly")
+        self.sp_eh.pack(side=tk.LEFT)
+        ttk.Label(time_frame, text=":").pack(side=tk.LEFT, padx=2)
+        self.sp_em.pack(side=tk.LEFT)
+        self._set_sp_time(ws, we)
+
+        r_frame = ttk.Frame(t)
+        r_frame.pack(fill=tk.X, pady=6)
+        ttk.Label(r_frame, text="사유/용무:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.sp_reason = tk.StringVar(value="자녀 학교 행사 참석")
+        ttk.Entry(r_frame, textvariable=self.sp_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        l_frame = ttk.Frame(t)
+        l_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(l_frame, text="적용 결재선:", width=11).pack(side=tk.LEFT)
+        self.sp_line = tk.StringVar(value=self.config_data.get("approval_line_special", "휴가"))
+        ttk.Entry(l_frame, textvariable=self.sp_line, width=15).pack(side=tk.LEFT)
+        ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋)", foreground="#7F8C8D").pack(side=tk.LEFT)
+
+        act_frame = ttk.Frame(t)
+        act_frame.pack(fill=tk.X, pady=15)
+        ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("특별휴가", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        tk.Button(
+            act_frame,
+            text="🚀 결재 상신",
+            bg="#16A085",
+            fg="white",
+            font=("맑은 고딕", 10, "bold"),
+            command=lambda: self._start_action("특별휴가", dry_run=False),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 0))
+
+    def _set_sp_time(self, st: str, et: str):
+        sh, sm = engine.round_to_step(st).split(":")
+        eh, em = engine.round_to_step(et).split(":")
+        self.sp_sh.set(sh)
+        self.sp_sm.set(sm)
+        self.sp_eh.set(eh)
+        self.sp_em.set(em)
+
+    def _apply_special_tpl(self, kind: str, st: str, et: str, reason: str):
+        self.sp_kind.set(kind)
+        self._set_sp_time(st, et)
+        self.sp_reason.set(reason)
+
+    # ─────────────────────────────────────────────────────────────
+    # [탭 3] 초과근무 신청 화면 (결재선 기본: 조퇴)
     # ─────────────────────────────────────────────────────────────
     def _init_overtime_tab(self):
         t = self.tab_overtime
@@ -750,7 +878,12 @@ class QuickBokmuApp(tk.Tk):
 
         l2 = ttk.Frame(line_box)
         l2.pack(fill=tk.X, pady=2)
-        ttk.Label(l2, text="관내출장:", width=13).pack(side=tk.LEFT)
+        ttk.Label(l2, text="특별휴가:", width=13).pack(side=tk.LEFT)
+        self.cfg_line_sp = ttk.Entry(l2, width=12)
+        self.cfg_line_sp.insert(0, self.config_data.get("approval_line_special", "휴가"))
+        self.cfg_line_sp.pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(l2, text="관내출장:", width=9).pack(side=tk.LEFT)
         self.cfg_line_in = ttk.Entry(l2, width=12)
         self.cfg_line_in.insert(0, self.config_data.get("approval_line_in", "출장"))
         self.cfg_line_in.pack(side=tk.LEFT, padx=(0, 10))
@@ -835,6 +968,7 @@ class QuickBokmuApp(tk.Tk):
             "cert_name": self.cfg_cert_name.get().strip(),
             "contact": self.cfg_contact.get().strip(),
             "approval_line": self.cfg_line_bokmu.get().strip(),
+            "approval_line_special": self.cfg_line_sp.get().strip(),
             "approval_line_overtime": self.cfg_line_ot.get().strip(),
             "approval_line_41": self.cfg_line_41.get().strip(),
             "approval_line_in": self.cfg_line_in.get().strip(),
@@ -843,6 +977,7 @@ class QuickBokmuApp(tk.Tk):
         engine.save_config_safe(updates)
         self.config_data.update(updates)
         self.bokmu_line.set(updates["approval_line"] or "조퇴")
+        self.sp_line.set(updates["approval_line_special"] or "휴가")
         self.ot_line.set(updates["approval_line_overtime"] or "조퇴")
         self.f41_line.set(updates["approval_line_41"] or "연구")
         self._on_chuljang_kind_change()
@@ -949,6 +1084,17 @@ class QuickBokmuApp(tk.Tk):
                 "end_hm": f"{self.bokmu_eh.get()}:{self.bokmu_em.get()}",
                 "reason": self.bokmu_reason.get(),
                 "approval_line": self.bokmu_line.get(),
+                "dry_run": dry_run,
+            }
+        elif task_type == "특별휴가":
+            params = {
+                "kind": self.sp_kind.get(),
+                "start_date": self.sp_start_date.get().strip(),
+                "end_date": self.sp_end_date.get().strip(),
+                "start_hm": f"{self.sp_sh.get()}:{self.sp_sm.get()}",
+                "end_hm": f"{self.sp_eh.get()}:{self.sp_em.get()}",
+                "reason": self.sp_reason.get(),
+                "approval_line": self.sp_line.get(),
                 "dry_run": dry_run,
             }
         elif task_type == "초과근무":

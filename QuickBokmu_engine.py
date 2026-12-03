@@ -63,6 +63,7 @@ DEFAULT_CONFIG = {
     "cert_name": "",
     "contact": "",
     "approval_line": "조퇴",
+    "approval_line_special": "휴가",
     "approval_line_overtime": "조퇴",
     "approval_line_41": "연구",
     "approval_line_in": "출장",
@@ -514,6 +515,77 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                 await select_combo(page, start_m_combo, sm)
                 await select_combo(page, end_h_combo, eh)
                 await select_combo(page, end_m_combo, em)
+
+                if contact:
+                    await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)
+                await fill_text(page, modal.locator('input[aria-label="사유 또는 용무"]').first, params["reason"])
+
+                await page.screenshot(path=str(screenshot_path))
+                prog(72, 2, "폼 작성 완료 · 증빙 저장됨")
+                cb(f"📸 폼 입력 완료! 증빙 저장: {screenshot_path.name}")
+
+                if dry_run:
+                    prog(100, 5, "연습 모드 검증 완료!")
+                    cb("🧪 [연습 모드] 폼 작성 검증 완료. 상신하지 않고 종료합니다.")
+                else:
+                    await handle_submit_approval(page, modal, approval_line, log_cb=cb, progress_cb=progress_cb)
+
+            elif task_type == "특별휴가":
+                cb("🎁 [개인근무상황관리] 특별휴가 진입 중...")
+                await page.evaluate("() => document.querySelector('a[data-itemid][title=\"개인근무상황관리\"]').click()")
+                await page.wait_for_timeout(2000)
+                await wait_overlay(page)
+
+                prog(48, 2, "근무상황신청(특별휴가) 창 여는 중...")
+                cb("📝 [신청] 버튼 클릭 및 폼 작성 중...")
+                apply_cand = page.locator(".cl-text-wrapper:has-text('신청')").all()
+                for c in await apply_cand:
+                    if await c.is_visible() and (await c.text_content()).strip() == "신청":
+                        await safe_click(page, c)
+                        break
+                await page.wait_for_timeout(1500)
+
+                modal = page.locator("[role='dialog'][aria-label='근무상황신청']")
+                await modal.wait_for(state="visible", timeout=10000)
+
+                prog(56, 2, "특별휴가 구분 및 기간 입력 중...")
+                combo_parent = modal.locator('div[role="combobox"][aria-label*="근무상황대분류"]').first
+                await select_combo(page, combo_parent, "특별휴가")
+                await page.wait_for_timeout(1200)
+
+                combo_sub = modal.locator('div[role="combobox"][aria-label*="근무상황소분류"]').first
+                await select_combo(page, combo_sub, params["kind"])
+                await page.wait_for_timeout(600)
+
+                # 특별휴가(가족돌봄휴가 등) 선택 직후 뜨는 안내 '알림' 팝업 자동 닫기
+                for _ in range(3):
+                    closed_alert = False
+                    for al in await page.locator("[role='dialog'][aria-label='알림'], .modal-msg").all():
+                        if await al.is_visible():
+                            ok_b = al.locator("button:has-text('확인'), .cl-button:has-text('확인'), [role='button']:has-text('확인')").first
+                            if await ok_b.count() > 0 and await ok_b.is_visible():
+                                await ok_b.click(force=True)
+                                await page.wait_for_timeout(500)
+                                closed_alert = True
+                                break
+                    if not closed_alert:
+                        break
+
+                start_date = params.get("start_date") or params["date"]
+                end_date = params.get("end_date") or start_date
+                await fill_text(page, modal.locator('input[aria-label="신청기간 시작일자"]').first, start_date)
+                await fill_text(page, modal.locator('input[aria-label="신청기간 종료일자"]').first, end_date)
+
+                prog(64, 2, "신청 시간·연락처·사유 입력 중...")
+                start_hm = round_to_step(params["start_hm"])
+                end_hm = round_to_step(params["end_hm"])
+                sh, sm = start_hm.split(":")
+                eh, em = end_hm.split(":")
+
+                await select_combo(page, modal.locator('[role="combobox"][aria-label^="시작 시"], [role="combobox"][aria-label*="시작시간"]').first, sh)
+                await select_combo(page, modal.locator('[role="combobox"][aria-label^="시작 분"], [role="combobox"][aria-label*="시작분"]').first, sm)
+                await select_combo(page, modal.locator('[role="combobox"][aria-label^="종료 시"], [role="combobox"][aria-label*="종료시간"]').first, eh)
+                await select_combo(page, modal.locator('[role="combobox"][aria-label^="종료 분"], [role="combobox"][aria-label*="종료분"]').first, em)
 
                 if contact:
                     await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)

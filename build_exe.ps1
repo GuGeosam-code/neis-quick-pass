@@ -7,7 +7,12 @@ Set-Location $Root
 
 $Py = Join-Path $Root ".venv\Scripts\python.exe"
 if (-not (Test-Path $Py)) {
-    throw "가상환경(.venv)을 찾을 수 없습니다: $Py"
+    $Fallback = Join-Path (Split-Path -Parent $Root) "neis-automation-kit\.venv\Scripts\python.exe"
+    if (Test-Path $Fallback) {
+        $Py = $Fallback
+    } else {
+        throw "가상환경(.venv)을 찾을 수 없습니다: $Py"
+    }
 }
 
 $AppName = "나이스간편복무출장"
