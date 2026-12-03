@@ -484,8 +484,19 @@ class QuickBokmuApp(tk.Tk):
         )
         self.sp_kind.set("가족돌봄휴가(유급)")
         self.sp_kind.pack(side=tk.LEFT)
+        self.sp_kind.bind("<<ComboboxSelected>>", lambda _e: self._toggle_child_row())
 
-        d_frame = ttk.Frame(t)
+        # 육아시간 전용 옵션 행 (육아시간 선택 시에만 표시)
+        self.sp_child_frame = ttk.Frame(t)
+        ttk.Label(self.sp_child_frame, text="대상 자녀:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.sp_child = tk.StringVar(value="")
+        ttk.Entry(self.sp_child_frame, textvariable=self.sp_child, width=14).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(self.sp_child_frame, text="(1명이면 비움)", foreground="#7F8C8D").pack(side=tk.LEFT, padx=(0, 8))
+        self.sp_over8 = tk.BooleanVar(value=False)
+        ttk.Checkbutton(self.sp_child_frame, text="만8세 초과·초2 이하", variable=self.sp_over8).pack(side=tk.LEFT)
+
+        self.sp_date_frame = ttk.Frame(t)
+        d_frame = self.sp_date_frame
         d_frame.pack(fill=tk.X, pady=4)
         ttk.Label(d_frame, text="신청 기간:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
         today = datetime.now().strftime("%Y-%m-%d")
@@ -548,8 +559,15 @@ class QuickBokmuApp(tk.Tk):
         self.sp_eh.set(eh)
         self.sp_em.set(em)
 
+    def _toggle_child_row(self):
+        if self.sp_kind.get() == "육아시간":
+            self.sp_child_frame.pack(fill=tk.X, pady=4, before=self.sp_date_frame)
+        else:
+            self.sp_child_frame.pack_forget()
+
     def _apply_special_tpl(self, kind: str, st: str, et: str, reason: str):
         self.sp_kind.set(kind)
+        self._toggle_child_row()
         self._set_sp_time(st, et)
         self.sp_reason.set(reason)
 
@@ -1230,6 +1248,8 @@ class QuickBokmuApp(tk.Tk):
                 "start_hm": f"{self.sp_sh.get()}:{self.sp_sm.get()}",
                 "end_hm": f"{self.sp_eh.get()}:{self.sp_em.get()}",
                 "reason": self.sp_reason.get(),
+                "child": self.sp_child.get().strip(),
+                "over8": self.sp_over8.get(),
                 "approval_line": self.sp_line.get(),
                 "dry_run": dry_run,
             }

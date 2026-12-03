@@ -272,11 +272,73 @@ async def dismiss_notice_popup(page: Page, timeout: int = 2500, rounds: int = 3)
     return closed_any
 
 
+JS_PASS_OVERLAY = """
+(s) => { let n = 0; document.querySelectorAll(s).forEach(e => {
+  const st = getComputedStyle(e);
+  if (st.display !== 'none' && st.visibility !== 'hidden' && st.pointerEvents !== 'none') {
+    e.style.setProperty('pointer-events', 'none', 'important'); n++; } }); return n; }
+"""
+
+SUBMIT_POPUP_STEPS = (
+    ("알림", "알림 최종 결재자 이외의 결재자는 검토로 변경합니다 확인"),
+    ("확인", "확인 상신하겠습니까? 확인 취소"),
+)
+
+
+def norm_text(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").replace("\u00a0", " ")).strip()
+
+
 async def safe_click(page: Page, locator, timeout: int = 5000):
     await wait_overlay(page)
     await locator.scroll_into_view_if_needed()
-    await locator.click(timeout=timeout)
+    try:
+        await locator.click(timeout=timeout)
+    except Exception as e:
+        if "intercepts pointer events" not in str(e):
+            raise
+        # EVPN·느린 회선에서 로딩 가림막이 오래 걸릴 때 최대 60초 대기 후 끝내 안 걷히면 클릭만 통과
+        await wait_overlay(page, timeout=60000)
+        try:
+            await locator.click(timeout=max(timeout, 10000))
+        except Exception as e2:
+            if "intercepts pointer events" not in str(e2):
+                raise
+            await page.evaluate(JS_PASS_OVERLAY, LOAD_OVERLAY)
+            await locator.click(timeout=max(timeout, 15000))
     await wait_overlay(page)
+
+
+async def select_child(page: Page, modal, child_name: str | None = None, log_cb=None):
+    """육아시간 '자녀명' 콤보 선택 (미지정 시 자녀가 1명이면 자동 선택)"""
+    combo = modal.locator('[role="combobox"][aria-label^="자녀명"]').first
+    await combo.wait_for(state="visible", timeout=10000)
+    await combo.scroll_into_view_if_needed()
+    await combo.click(force=True)
+    popup = page.locator('.cl-combobox-list[role="listbox"]').last
+    await popup.wait_for(state="visible", timeout=5000)
+    names = [t.strip() for t in await popup.locator('.cl-combobox-item[role="option"]').all_inner_texts()]
+    names = [t for t in names if t and t != "선택"]
+    await page.keyboard.press("Tab")
+    await page.wait_for_timeout(400)
+
+    if not names:
+        raise RuntimeError(
+            "육아시간 '자녀명' 목록이 비어 있습니다. 나이스 인사기록에 자녀 등록 여부를 교무/인사 담당자에게 확인해 주세요."
+        )
+    if child_name:
+        hit = [n for n in names if n == child_name] or [n for n in names if child_name in n]
+        if not hit:
+            raise RuntimeError(f"자녀명 '{child_name}'이(가) 나이스 목록에 없습니다. (목록: {', '.join(names)})")
+        pick = hit[0]
+    elif len(names) == 1:
+        pick = names[0]
+    else:
+        raise RuntimeError(f"나이스에 등록된 자녀가 여러 명입니다. '자녀명' 칸에 대상 자녀 이름을 입력해 주세요. (목록: {', '.join(names)})")
+
+    await select_combo(page, combo, pick)
+    if log_cb:
+        log_cb(f"👶 육아시간 대상 자녀 선택: {pick}")
 
 
 async def fill_text(page: Page, locator, text: str):
@@ -379,30 +441,60 @@ async def handle_submit_approval(page: Page, modal_dialog, approval_line_name: s
     await safe_click(page, real_submit_btn)
     await page.wait_for_timeout(1000)
 
-    prog(96, 4, "상신 확인 팝업 처리 중...")
-    cb("6. 확인 및 최종 팝업 처리 중...")
+    prog(96, 4, "상신 확인 팝업 검증 및 처리 중...")
+    cb("6. 확인 및 최종 팝업 검증 중...")
     submitted = False
+    step_ptr = 0
     for _ in range(6):
         await page.wait_for_timeout(800)
-        popups = await page.locator(".modal-msg, [role='dialog'][aria-modal='true']").all()
-        handled = False
-        for md in popups:
-            if await md.is_visible():
-                txt = (await md.text_content() or "").strip()
-                if "마지막 결재자의 결재구분은 결재로 지정하세요" in txt:
-                    raise RuntimeError("결재선 설정 오류: 나이스 개인결재선에서 마지막 결재자를 '검토'가 아닌 '결재'로 수정해야 합니다.")
+        popups = await page.locator("[role='dialog'].modal-msg").all()
+        visible_popups = [md for md in popups if await md.is_visible()]
+        if not visible_popups:
+            if submitted:
+                break
+            continue
 
-                if "상신하겠습니까" in txt or "상신을 완료하였습니다" in txt or "검토로 변경합니다" in txt:
-                    ok_btn = md.locator("button:has-text('확인'), .cl-button:has-text('확인'), [role='button']:has-text('확인')").first
-                    if await ok_btn.count() > 0 and await ok_btn.is_visible():
-                        await ok_btn.click()
-                        handled = True
-                        if "상신을 완료하였습니다" in txt:
-                            submitted = True
-                        await page.wait_for_timeout(1000)
-                        break
-        if not handled and submitted:
+        if len(visible_popups) > 1:
+            raise RuntimeError(f"예상치 못한 확인창이 {len(visible_popups)}개 겹쳐 떠 있어 안전을 위해 상신을 중단했습니다.")
+
+        md = visible_popups[0]
+        aria = (await md.get_attribute("aria-label")) or ""
+        raw_txt = (await md.inner_text()) or ""
+        norm = norm_text(raw_txt)
+
+        if "마지막 결재자의 결재구분은 결재로 지정하세요" in norm:
+            raise RuntimeError("결재선 설정 오류: 나이스 개인결재선에서 마지막 결재자를 '검토'가 아닌 '결재'로 수정해야 합니다.")
+
+        ok_btn = md.locator('[role="button"]').filter(has_text=re.compile(r"^\s*확인\s*$"))
+        if await ok_btn.count() == 0:
+            ok_btn = md.locator("button:has-text('확인'), .cl-button:has-text('확인')").first
+
+        # 최종 완료 알림 ('상신을 완료하였습니다')
+        if submitted and "상신을 완료하였습니다" in norm:
+            await ok_btn.first.click()
+            await page.wait_for_timeout(600)
             break
+
+        # 기대된 정확 문구만 순서대로 통과 (중복 신청 등 경고창 오승인 원천 차단)
+        matched_step = None
+        for idx, (exp_aria, exp_text) in enumerate(SUBMIT_POPUP_STEPS):
+            if aria == exp_aria and norm == exp_text:
+                matched_step = idx
+                break
+
+        if matched_step is None:
+            raise RuntimeError(f"예상과 다른 경고/확인창이 떠서 안전을 위해 상신을 중단했습니다.\n내용: [{aria}] {norm}")
+        if matched_step < step_ptr:
+            raise RuntimeError(f"이미 지난 단계의 확인창이 다시 떠서 중단했습니다.\n내용: [{aria}] {norm}")
+
+        await ok_btn.first.click()
+        step_ptr = matched_step + 1
+        if matched_step == len(SUBMIT_POPUP_STEPS) - 1:
+            submitted = True
+        await page.wait_for_timeout(800)
+
+    if not submitted:
+        raise RuntimeError("'상신하겠습니까?' 확인창을 완료하지 못했습니다. 나이스에서 상신 상태를 직접 확인해 주세요.")
 
     prog(100, 5, "결재 상신 완료!")
     cb("🎉 상신 완료!")
@@ -520,6 +612,14 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                     await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)
                 await fill_text(page, modal.locator('input[aria-label="사유 또는 용무"]').first, params["reason"])
 
+                # 육아시간: 대상 자녀 선택 및 만8세 초과·초2 이하 체크
+                if params["kind"] == "육아시간":
+                    await select_child(page, modal, params.get("child", "").strip() or None, log_cb=cb)
+                    if params.get("over8"):
+                        over8_box = modal.locator('[role="checkbox"][aria-label="만8세초과,초등학교2학년이하"]').first
+                        if await over8_box.count() > 0 and (await over8_box.get_attribute("aria-checked")) != "true":
+                            await safe_click(page, over8_box)
+
                 await page.screenshot(path=str(screenshot_path))
                 prog(72, 2, "폼 작성 완료 · 증빙 저장됨")
                 cb(f"📸 폼 입력 완료! 증빙 저장: {screenshot_path.name}")
@@ -590,6 +690,14 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                 if contact:
                     await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)
                 await fill_text(page, modal.locator('input[aria-label="사유 또는 용무"]').first, params["reason"])
+
+                # 육아시간: 대상 자녀 선택 및 만8세 초과·초2 이하 체크
+                if params["kind"] == "육아시간":
+                    await select_child(page, modal, params.get("child", "").strip() or None, log_cb=cb)
+                    if params.get("over8"):
+                        over8_box = modal.locator('[role="checkbox"][aria-label="만8세초과,초등학교2학년이하"]').first
+                        if await over8_box.count() > 0 and (await over8_box.get_attribute("aria-checked")) != "true":
+                            await safe_click(page, over8_box)
 
                 await page.screenshot(path=str(screenshot_path))
                 prog(72, 2, "폼 작성 완료 · 증빙 저장됨")
