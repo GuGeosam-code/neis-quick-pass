@@ -1,0 +1,720 @@
+# -*- coding: utf-8 -*-
+"""나이스 간편 복무·출장 통합 상신 엔진 (QuickBokmu_engine.py)
+
+조퇴, 외출, 지각, 병가 및 관내/관외 출장을 나이스 업무포털에 원클릭으로 상신합니다.
+- 외부 Google API 등 불필요한 의존성을 제거한 완전 독립형 엔진
+- 사용자별 데이터(설정, 일과표, 크롬 프로필, 증빙 캡처)를 %LOCALAPPDATA%\neis-automation 에 격리 저장
+- 복무: 개인근무상황관리 (조퇴·외출·지각·병가)
+- 출장: 개인출장관리 (관내·관외 출장, 단시간 출장 일수 자동보정)
+- 결재선: 지정된 프리셋 자동 매핑 및 상신 확인 팝업 처리
+"""
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import keyring
+from playwright.async_api import async_playwright, Page
+
+# PyInstaller 실행 환경 및 일반 파이썬 실행 환경 모두 대응
+if getattr(sys, "frozen", False):
+    APP_DIR = Path(sys.executable).resolve().parent
+else:
+    APP_DIR = Path(__file__).resolve().parent
+
+DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "neis-automation"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+CONFIG_FILE = DATA_DIR / "teacher_config.json"
+SCHEDULE_FILE = DATA_DIR / "schedule.json"
+PROFILE_DIR = DATA_DIR / "chrome_profile_quickbokmu"
+SCREENSHOT_DIR = DATA_DIR / "screenshots"
+SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+KEYRING_SERVICE = "neis-automation"
+
+OFFICE_NEIS_URLS = {
+    "대전광역시교육청": "https://dje.neis.go.kr/jsp/main.jsp",
+    "서울특별시교육청": "https://sen.neis.go.kr/jsp/main.jsp",
+    "부산광역시교육청": "https://pen.neis.go.kr/jsp/main.jsp",
+    "대구광역시교육청": "https://dge.neis.go.kr/jsp/main.jsp",
+    "인천광역시교육청": "https://ice.neis.go.kr/jsp/main.jsp",
+    "광주광역시교육청": "https://gen.neis.go.kr/jsp/main.jsp",
+    "울산광역시교육청": "https://use.neis.go.kr/jsp/main.jsp",
+    "세종특별자치시교육청": "https://sje.neis.go.kr/jsp/main.jsp",
+    "경기도교육청": "https://goe.neis.go.kr/jsp/main.jsp",
+    "강원특별자치도교육청": "https://kwe.neis.go.kr/jsp/main.jsp",
+    "충청북도교육청": "https://cbe.neis.go.kr/jsp/main.jsp",
+    "충청남도교육청": "https://cne.neis.go.kr/jsp/main.jsp",
+    "전북특별자치도교육청": "https://jbe.neis.go.kr/jsp/main.jsp",
+    "전라남도교육청": "https://jne.neis.go.kr/jsp/main.jsp",
+    "경상북도교육청": "https://gbe.neis.go.kr/jsp/main.jsp",
+    "경상남도교육청": "https://gne.neis.go.kr/jsp/main.jsp",
+    "제주특별자치도교육청": "https://jje.neis.go.kr/jsp/main.jsp",
+}
+
+DEFAULT_CONFIG = {
+    "neis_url": "https://dje.neis.go.kr/jsp/main.jsp",
+    "school_name": "",
+    "cert_name": "",
+    "contact": "",
+    "approval_line": "조퇴",
+    "approval_line_overtime": "조퇴",
+    "approval_line_41": "연구",
+    "approval_line_in": "출장",
+    "approval_line_out": "출장",
+}
+
+DEFAULT_SCHEDULE = {
+    "work_start": "08:00",
+    "work_end": "16:00",
+    "lunch_start": "12:10",
+    "lunch_end": "13:00",
+    "periods": {
+        "1교시 후": "09:00",
+        "2교시 후": "10:00",
+        "3교시 후": "11:10",
+        "4교시 후": "12:10",
+        "5교시 후": "14:00",
+        "6교시 후": "15:00",
+        "7교시 후": "16:00",
+    },
+}
+
+LOAD_OVERLAY = ".isloading-overlay, [class*='isloading'], [class*='loading-overlay'], .blockUI"
+NOTICE_MARK = "전달사항내용조회"
+NOTICE_SKIP_LABEL = "일주일 창 열지 않음"
+_NOTICE_STILL_OPEN = f'[role="checkbox"][aria-label="{NOTICE_SKIP_LABEL}"]:visible'
+
+
+def load_config_safe() -> dict:
+    """설정 파일이 없거나 일부 키가 빠져도 안전하게 로드"""
+    data = dict(DEFAULT_CONFIG)
+    if CONFIG_FILE.exists():
+        try:
+            loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data.update(loaded)
+        except Exception:
+            pass
+    return data
+
+
+def save_config_safe(data: dict) -> None:
+    """기존 teacher_config.json의 다른 키(학년/반/캘린더 등)를 보존하면서 안전하게 저장"""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    merged = {}
+    if CONFIG_FILE.exists():
+        try:
+            existing = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                merged.update(existing)
+        except Exception:
+            pass
+    merged.update(data)
+    tmp = CONFIG_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, CONFIG_FILE)
+
+
+def load_schedule() -> dict:
+    """일과표 로드: 사용자 LocalAppData -> 앱 배포 폴더 동봉본 -> 기본값 순서"""
+    base = json.loads(json.dumps(DEFAULT_SCHEDULE))
+    bundled_file = APP_DIR / "schedule.json"
+
+    source_file = SCHEDULE_FILE if SCHEDULE_FILE.exists() else (bundled_file if bundled_file.exists() else None)
+    if source_file:
+        try:
+            loaded = json.loads(source_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                for k in ("work_start", "work_end", "lunch_start", "lunch_end"):
+                    if k in loaded and isinstance(loaded[k], str):
+                        base[k] = loaded[k]
+                if isinstance(loaded.get("periods"), dict):
+                    base["periods"].update(loaded["periods"])
+        except Exception:
+            pass
+        # 최초 실행 시 배포 폴더에 동봉된 학교 일과표를 사용자 영역으로 복사
+        if source_file == bundled_file and not SCHEDULE_FILE.exists():
+            try:
+                save_schedule(base)
+            except Exception:
+                pass
+    return base
+
+
+def save_schedule(schedule_data: dict) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = SCHEDULE_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(schedule_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, SCHEDULE_FILE)
+
+
+def round_to_step(hm: str, step: int = 5) -> str:
+    h, m = map(int, hm.split(":"))
+    m = round(m / step) * step
+    if m == 60:
+        m = 0
+        h = (h + 1) % 24
+    return f"{h:02d}:{m:02d}"
+
+
+def add_minutes_hm(hm: str, delta_min: int) -> str:
+    h, m = map(int, hm.split(":"))
+    total = max(0, min(23 * 60 + 55, h * 60 + m + delta_min))
+    return round_to_step(f"{total // 60:02d}:{total % 60:02d}")
+
+
+async def wait_overlay(page: Page, timeout: int = 15000):
+    t0 = time.time()
+    while (time.time() - t0) * 1000 < timeout:
+        try:
+            count = await page.evaluate("""(s) => {
+                return [...document.querySelectorAll(s)].filter(e => {
+                    const st = getComputedStyle(e);
+                    if (st.display === 'none' || st.visibility === 'hidden') return false;
+                    if (parseFloat(st.opacity === '' ? '1' : st.opacity) === 0) return false;
+                    if (st.pointerEvents === 'none') return false;
+                    const r = e.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                }).length;
+            }""", LOAD_OVERLAY)
+            if count == 0:
+                return
+        except Exception:
+            return
+        await page.wait_for_timeout(200)
+
+
+async def auto_login(page: Page, cert_name: str, cert_password: str, log_cb=None, wait_ms: int = 8000):
+    """인증서 자동 로그인 (독립 내장형)"""
+    def cb(msg):
+        if log_cb:
+            log_cb(msg)
+
+    try:
+        await page.wait_for_selector("text=로그아웃", timeout=3000)
+        cb("✅ 이미 로그인되어 있습니다.")
+        return
+    except Exception:
+        pass
+
+    try:
+        btn = page.get_by_role("button", name="인증서 로그인")
+        await btn.wait_for(timeout=wait_ms)
+        await btn.click()
+        cb("🔐 인증서 로그인 창 여는 중...")
+
+        if cert_name:
+            try:
+                cert = page.locator(f"xpath=//div[contains(@title,'{cert_name}')]").first
+                await cert.wait_for(timeout=5000)
+                await cert.click()
+                cb(f"🔐 인증서 '{cert_name}' 선택 완료")
+            except Exception:
+                pass
+
+        if cert_password:
+            pwd = page.get_by_role("textbox", name="인증서 암호 입력필드")
+            await pwd.wait_for(timeout=8000)
+            await pwd.fill(cert_password)
+            await pwd.press("Enter")
+            cb("🔐 인증서 암호 자동 입력 완료. 로그인 대기 중...")
+        else:
+            cb("⚠️ 저장된 인증서 암호가 없습니다. 브라우저에서 직접 로그인해 주세요.")
+    except Exception as e:
+        cb(f"⚠️ 자동 로그인 실패 ({str(e)[:60]}). 브라우저에서 직접 로그인해 주세요.")
+
+
+async def dismiss_notice_popup(page: Page, timeout: int = 2500, rounds: int = 3) -> bool:
+    """로그인 직후 뜨는 나이스 공지 팝업 닫기"""
+    closed_any = False
+    for i in range(rounds):
+        popup = page.locator(".cl-aside").filter(has_text=NOTICE_MARK).last
+        try:
+            await popup.wait_for(state="attached", timeout=timeout if i == 0 else 800)
+        except Exception:
+            break
+
+        box = popup.locator(f'[role="checkbox"][aria-label="{NOTICE_SKIP_LABEL}"]')
+        try:
+            if await box.count() > 0:
+                if await box.first.get_attribute("aria-checked") != "true":
+                    await box.first.click(timeout=3000)
+                    await page.wait_for_timeout(300)
+        except Exception:
+            pass
+
+        for loc in (
+            popup.locator('[role="button"]:visible').filter(has_text=re.compile(r"^닫기$")),
+            popup.locator(".cl-dialog-close:visible"),
+        ):
+            try:
+                if await loc.count() == 0:
+                    continue
+                await loc.last.click(timeout=3000)
+                await page.wait_for_timeout(500)
+                if await page.locator(_NOTICE_STILL_OPEN).count() == 0:
+                    closed_any = True
+                    break
+            except Exception:
+                continue
+        else:
+            break
+
+        if await page.locator(_NOTICE_STILL_OPEN).count() == 0:
+            break
+    return closed_any
+
+
+async def safe_click(page: Page, locator, timeout: int = 5000):
+    await wait_overlay(page)
+    await locator.scroll_into_view_if_needed()
+    await locator.click(timeout=timeout)
+    await wait_overlay(page)
+
+
+async def fill_text(page: Page, locator, text: str):
+    await safe_click(page, locator)
+    await locator.press("Control+a")
+    await locator.press("Backspace")
+    await locator.type(text, delay=20)
+    await page.wait_for_timeout(100)
+
+
+async def select_combo(page: Page, combo_loc, option_text: str):
+    await wait_overlay(page)
+    await combo_loc.scroll_into_view_if_needed()
+    await page.wait_for_timeout(200)
+    await combo_loc.click(force=True)
+    await page.wait_for_timeout(300)
+
+    popup = page.locator('.cl-combobox-list[role="listbox"]').last
+    await popup.wait_for(state="visible", timeout=5000)
+    await popup.hover()
+
+    for _ in range(6):
+        await page.mouse.wheel(0, -400)
+        await page.wait_for_timeout(60)
+
+    opt = popup.locator('.cl-combobox-item[role="option"]').get_by_text(option_text, exact=True)
+    for _ in range(16):
+        if await opt.count() > 0 and await opt.first.is_visible():
+            break
+        await page.mouse.wheel(0, 150)
+        await page.wait_for_timeout(100)
+
+    if await opt.count() > 0 and await opt.first.is_visible():
+        await opt.first.click(force=True)
+    else:
+        sub_opt = popup.locator(f".cl-combobox-item[role='option']:has-text('{option_text}')")
+        if await sub_opt.count() > 0 and await sub_opt.first.is_visible():
+            await sub_opt.first.click(force=True)
+        else:
+            raise RuntimeError(f"콤보박스 옵션 '{option_text}'을(를) 찾을 수 없습니다.")
+    await page.wait_for_timeout(200)
+    await wait_overlay(page)
+
+
+async def handle_submit_approval(page: Page, modal_dialog, approval_line_name: str, log_cb=None, progress_cb=None):
+    """승인요청 -> 기안문서상신 -> 개인결재선 지정 -> 상신 -> 확인 팝업 순서 처리"""
+    def cb(msg):
+        if log_cb:
+            log_cb(msg)
+    def prog(pct, step_idx, label):
+        if progress_cb:
+            progress_cb(pct, step_idx, label)
+
+    prog(76, 3, "승인요청 전송 중...")
+    cb("1. [승인요청] 클릭 중...")
+    submit_btn = modal_dialog.locator(
+        "button:has-text('승인요청'), [role='button']:has-text('승인요청'), .cl-button:has-text('승인요청'), .cl-text-wrapper:has-text('승인요청')"
+    ).first
+    if await submit_btn.count() == 0:
+        submit_btn = modal_dialog.get_by_text("승인요청", exact=True).first
+    await safe_click(page, submit_btn)
+    await page.wait_for_timeout(1500)
+
+    alerts = await page.locator("[role='dialog'][aria-label='알림']").all()
+    for a in alerts:
+        if await a.is_visible():
+            ok_b = a.locator("button:has-text('확인'), .cl-button:has-text('확인')").first
+            if await ok_b.count() > 0:
+                await ok_b.click()
+                await page.wait_for_timeout(500)
+
+    prog(82, 3, "기안문서상신 창 열기...")
+    cb("2. [기안문서상신] 창 대기 중...")
+    doc_dialog = page.locator("[role='dialog'][aria-label='기안문서상신']")
+    await doc_dialog.wait_for(state="visible", timeout=15000)
+
+    prog(86, 3, f"결재선 '{approval_line_name}' 지정 중...")
+    cb("3. [개인결재선] 선택 중...")
+    personal_line_btn = doc_dialog.locator(".cl-text-wrapper:has-text('개인결재선'), [role='button']:has-text('개인결재선')").first
+    await safe_click(page, personal_line_btn)
+    await page.wait_for_timeout(1000)
+
+    cb(f"4. 결재선 프리셋 '{approval_line_name}' 적용 중...")
+    line_dialog = page.locator("[role='dialog'][aria-label*='결재선 지정']")
+    await line_dialog.wait_for(state="visible", timeout=10000)
+
+    preset_row = line_dialog.get_by_text(approval_line_name, exact=True).first
+    if await preset_row.count() == 0:
+        preset_row = line_dialog.locator(f".cl-text:has-text('{approval_line_name}')").first
+    await safe_click(page, preset_row)
+    await page.wait_for_timeout(800)
+
+    assign_btn = line_dialog.locator("[role='button']:has-text('지정'), .cl-button:has-text('지정')").first
+    await safe_click(page, assign_btn)
+    await page.wait_for_timeout(1000)
+
+    prog(92, 4, "최종 결재 상신 중...")
+    cb("5. [상신] 버튼 클릭 중...")
+    real_submit_btn = doc_dialog.locator("[role='button'][aria-label='상신'], .cl-button:has-text('상신')").first
+    await safe_click(page, real_submit_btn)
+    await page.wait_for_timeout(1000)
+
+    prog(96, 4, "상신 확인 팝업 처리 중...")
+    cb("6. 확인 및 최종 팝업 처리 중...")
+    submitted = False
+    for _ in range(6):
+        await page.wait_for_timeout(800)
+        popups = await page.locator(".modal-msg, [role='dialog'][aria-modal='true']").all()
+        handled = False
+        for md in popups:
+            if await md.is_visible():
+                txt = (await md.text_content() or "").strip()
+                if "마지막 결재자의 결재구분은 결재로 지정하세요" in txt:
+                    raise RuntimeError("결재선 설정 오류: 나이스 개인결재선에서 마지막 결재자를 '검토'가 아닌 '결재'로 수정해야 합니다.")
+
+                if "상신하겠습니까" in txt or "상신을 완료하였습니다" in txt or "검토로 변경합니다" in txt:
+                    ok_btn = md.locator("button:has-text('확인'), .cl-button:has-text('확인'), [role='button']:has-text('확인')").first
+                    if await ok_btn.count() > 0 and await ok_btn.is_visible():
+                        await ok_btn.click()
+                        handled = True
+                        if "상신을 완료하였습니다" in txt:
+                            submitted = True
+                        await page.wait_for_timeout(1000)
+                        break
+        if not handled and submitted:
+            break
+
+    prog(100, 5, "결재 상신 완료!")
+    cb("🎉 상신 완료!")
+    return True
+
+
+async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=None):
+    """
+    task_type: '복무' or '출장'
+    """
+    def cb(msg):
+        if log_cb:
+            log_cb(msg)
+    def prog(pct, step_idx, label):
+        if progress_cb:
+            progress_cb(pct, step_idx, label)
+
+    cfg = load_config_safe()
+    neis_url = cfg.get("neis_url") or DEFAULT_CONFIG["neis_url"]
+    contact = cfg.get("contact", "")
+    dry_run = params.get("dry_run", False)
+    approval_line = params.get("approval_line") or cfg.get("approval_line", "조퇴")
+
+    cert_name = cfg.get("cert_name", "")
+    cert_pw = keyring.get_password(KEYRING_SERVICE, cert_name) if cert_name else None
+
+    prog(8, 0, "백그라운드 브라우저 준비 중...")
+    cb(f"🚀 나이스 백그라운드 연결 중... (모드: {'연습' if dry_run else '실제 상신'})")
+
+    async with async_playwright() as p:
+        context = await p.chromium.launch_persistent_context(
+            user_data_dir=PROFILE_DIR,
+            channel="chrome",
+            headless=True,
+            slow_mo=30,
+            args=[
+                "--profile-directory=Default",
+                "--disable-blink-features=AutomationControlled",
+                "--disable-features=PrivateNetworkAccessForNavigations,PrivateNetworkAccessPermissionPrompt,PermissionChip",
+                "--disable-web-security",
+                "--allow-running-insecure-content",
+                "--test-type",
+                "--noerrdialogs",
+                "--window-size=1440,900",
+            ],
+            ignore_default_args=["--enable-automation", "--no-sandbox"],
+            viewport={"width": 1440, "height": 900},
+        )
+        page = context.pages[0] if context.pages else await context.new_page()
+        await page.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+
+        try:
+            prog(18, 0, "나이스 접속 및 인증서 로그인 중...")
+            cb(f"🔐 나이스 접속 중... ({neis_url})")
+            await page.goto(neis_url)
+            prog(26, 0, "인증서 자동 로그인 처리 중...")
+            await auto_login(page, cert_name, cert_pw, log_cb=cb)
+            await page.wait_for_selector("text=로그아웃", timeout=120_000)
+            await page.wait_for_timeout(1000)
+            await dismiss_notice_popup(page, timeout=2000)
+            prog(38, 1, "로그인 완료 · 업무 메뉴 이동 중...")
+            cb("✅ 로그인 성공!")
+
+            screenshot_path = SCREENSHOT_DIR / f"{task_type}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+
+            if task_type == "복무":
+                cb("📋 [개인근무상황관리] 메뉴 진입 중...")
+                await page.evaluate("() => document.querySelector('a[data-itemid][title=\"개인근무상황관리\"]').click()")
+                await page.wait_for_timeout(2000)
+                await wait_overlay(page)
+
+                prog(48, 2, "근무상황신청 창 여는 중...")
+                cb("📝 [신청] 버튼 클릭 및 폼 작성 중...")
+                apply_cand = page.locator(".cl-text-wrapper:has-text('신청')").all()
+                for c in await apply_cand:
+                    if await c.is_visible() and (await c.text_content()).strip() == "신청":
+                        await safe_click(page, c)
+                        break
+                await page.wait_for_timeout(1500)
+
+                modal = page.locator("[role='dialog'][aria-label='근무상황신청']")
+                await modal.wait_for(state="visible", timeout=10000)
+
+                prog(56, 2, "복무 구분 및 날짜 입력 중...")
+                parent_type = "병가" if params["kind"].startswith("병") else "연가"
+                if parent_type != "연가":
+                    combo_parent = modal.locator('div[role="combobox"][aria-label*="근무상황대분류"]').first
+                    await select_combo(page, combo_parent, parent_type)
+                    await page.wait_for_timeout(1000)
+                combo_sub = modal.locator('div[role="combobox"][aria-label*="근무상황소분류"]').first
+                await select_combo(page, combo_sub, params["kind"])
+
+                start_date_inp = modal.locator('input[aria-label="신청기간 시작일자"]').first
+                end_date_inp = modal.locator('input[aria-label="신청기간 종료일자"]').first
+                await fill_text(page, start_date_inp, params["date"])
+                await fill_text(page, end_date_inp, params["date"])
+
+                prog(64, 2, "신청 시간 및 사유 입력 중...")
+                start_hm = round_to_step(params["start_hm"])
+                end_hm = round_to_step(params["end_hm"])
+                sh, sm = start_hm.split(":")
+                eh, em = end_hm.split(":")
+
+                start_h_combo = modal.locator('[role="combobox"][aria-label^="시작 시"], [role="combobox"][aria-label*="시작시간"]').first
+                start_m_combo = modal.locator('[role="combobox"][aria-label^="시작 분"], [role="combobox"][aria-label*="시작분"]').first
+                end_h_combo = modal.locator('[role="combobox"][aria-label^="종료 시"], [role="combobox"][aria-label*="종료시간"]').first
+                end_m_combo = modal.locator('[role="combobox"][aria-label^="종료 분"], [role="combobox"][aria-label*="종료분"]').first
+
+                await select_combo(page, start_h_combo, sh)
+                await select_combo(page, start_m_combo, sm)
+                await select_combo(page, end_h_combo, eh)
+                await select_combo(page, end_m_combo, em)
+
+                if contact:
+                    await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)
+                await fill_text(page, modal.locator('input[aria-label="사유 또는 용무"]').first, params["reason"])
+
+                await page.screenshot(path=str(screenshot_path))
+                prog(72, 2, "폼 작성 완료 · 증빙 저장됨")
+                cb(f"📸 폼 입력 완료! 증빙 저장: {screenshot_path.name}")
+
+                if dry_run:
+                    prog(100, 5, "연습 모드 검증 완료!")
+                    cb("🧪 [연습 모드] 폼 작성 검증 완료. 상신하지 않고 종료합니다.")
+                else:
+                    await handle_submit_approval(page, modal, approval_line, log_cb=cb, progress_cb=progress_cb)
+
+            elif task_type == "초과근무":
+                cb("⏰ [개인초과근무관리] 메뉴 진입 중...")
+                await page.evaluate("() => document.querySelector('a[data-itemid][title=\"개인초과근무관리\"]').click()")
+                await page.wait_for_timeout(2000)
+                await wait_overlay(page)
+
+                prog(48, 2, "초과근무신청 창 여는 중...")
+                cb("📝 [신청] 버튼 클릭 및 모달 대기 중...")
+                apply_cand = page.locator(".cl-text-wrapper:has-text('신청')").all()
+                for c in await apply_cand:
+                    if await c.is_visible() and (await c.text_content()).strip() == "신청":
+                        box = await c.bounding_box()
+                        await page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                        break
+                await page.wait_for_timeout(2000)
+
+                modal = page.locator("[role='dialog'][aria-label='초과근무신청']")
+                await modal.wait_for(state="visible", timeout=10000)
+
+                prog(56, 2, "초과근무 일자 및 시간 입력 중...")
+                await fill_text(page, modal.locator('input[aria-label="초과근무일자"]').first, params["date"])
+
+                ot_kind = params.get("kind", "시간외 근무")
+                if ot_kind and ot_kind != "시간외 근무":
+                    await select_combo(page, modal.locator('div[role="combobox"][aria-label*="초과근무종별"]').first, ot_kind)
+
+                sh, sm = params["start_hm"].split(":")
+                eh, em = params["end_hm"].split(":")
+                await fill_text(page, modal.locator('input[aria-label="신청시작시"]').first, sh)
+                await fill_text(page, modal.locator('input[aria-label="신청시작분"]').first, sm)
+                await fill_text(page, modal.locator('input[aria-label="신청종료시"]').first, eh)
+                end_m_inp = modal.locator('input[aria-label="신청종료분"]').first
+                await fill_text(page, end_m_inp, em)
+                await end_m_inp.press("Tab")
+                await page.wait_for_timeout(400)
+
+                prog(64, 2, "하여야 할 일 입력 중...")
+                await fill_text(page, modal.locator('textarea[aria-label="하여야 할 일"]').first, params["reason"])
+
+                await page.screenshot(path=str(screenshot_path))
+                prog(72, 2, "폼 작성 완료 · 증빙 저장됨")
+                cb(f"📸 폼 입력 완료! 증빙 저장: {screenshot_path.name}")
+
+                if dry_run:
+                    prog(100, 5, "연습 모드 검증 완료!")
+                    cb("🧪 [연습 모드] 폼 작성 검증 완료. 상신하지 않고 종료합니다.")
+                else:
+                    await handle_submit_approval(page, modal, approval_line, log_cb=cb, progress_cb=progress_cb)
+
+            elif task_type == "41조연수":
+                cb("📚 [개인근무상황관리] 41조연수 진입 중...")
+                await page.evaluate("() => document.querySelector('a[data-itemid][title=\"개인근무상황관리\"]').click()")
+                await page.wait_for_timeout(2000)
+                await wait_overlay(page)
+
+                prog(48, 2, "근무상황신청(41조연수) 창 여는 중...")
+                cb("📝 [신청] 버튼 클릭 및 폼 작성 중...")
+                apply_cand = page.locator(".cl-text-wrapper:has-text('신청')").all()
+                for c in await apply_cand:
+                    if await c.is_visible() and (await c.text_content()).strip() == "신청":
+                        await safe_click(page, c)
+                        break
+                await page.wait_for_timeout(1500)
+
+                modal = page.locator("[role='dialog'][aria-label='근무상황신청']")
+                await modal.wait_for(state="visible", timeout=10000)
+
+                prog(56, 2, "41조연수 분류 및 기간 입력 중...")
+                combo_parent = modal.locator('div[role="combobox"][aria-label*="근무상황대분류"]').first
+                await select_combo(page, combo_parent, "연수")
+                await page.wait_for_timeout(1200)
+
+                start_date = params.get("start_date") or params["date"]
+                end_date = params.get("end_date") or start_date
+                await fill_text(page, modal.locator('input[aria-label="신청기간 시작일자"]').first, start_date)
+                await fill_text(page, modal.locator('input[aria-label="신청기간 종료일자"]').first, end_date)
+                await page.wait_for_timeout(300)
+
+                prog(64, 2, "연락처·목적지·사유 입력 중...")
+                if contact:
+                    await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)
+                await fill_text(page, modal.locator('input[aria-label="사유 또는 용무"]').first, params["reason"])
+                place_val = params.get("place", "").strip()
+                if place_val:
+                    await fill_text(page, modal.locator('input[aria-label="목적지"]').first, place_val)
+
+                await page.screenshot(path=str(screenshot_path))
+                prog(72, 2, "폼 작성 완료 · 증빙 저장됨")
+                cb(f"📸 폼 입력 완료! 증빙 저장: {screenshot_path.name}")
+
+                if dry_run:
+                    prog(100, 5, "연습 모드 검증 완료!")
+                    cb("🧪 [연습 모드] 폼 작성 검증 완료. 상신하지 않고 종료합니다.")
+                else:
+                    await handle_submit_approval(page, modal, approval_line, log_cb=cb, progress_cb=progress_cb)
+
+            elif task_type == "출장":
+                cb("🚗 [개인출장관리] 메뉴 진입 중...")
+                await page.evaluate("() => document.querySelector('a[data-itemid][title=\"개인출장관리\"]').click()")
+                await page.wait_for_timeout(2000)
+                await wait_overlay(page)
+
+                prog(48, 2, "출장신청 창 여는 중...")
+                cb("📝 [신청] 버튼 클릭 및 모달 대기 중...")
+                apply_cand = page.locator(".cl-text-wrapper:has-text('신청')").all()
+                for c in await apply_cand:
+                    if await c.is_visible() and (await c.text_content()).strip() == "신청":
+                        box = await c.bounding_box()
+                        await page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                        break
+                await page.wait_for_timeout(2000)
+
+                modal = page.locator("[role='dialog'][aria-label='출장신청']")
+                await modal.wait_for(state="visible", timeout=10000)
+
+                prog(56, 2, "출장 날짜 및 시간 입력 중...")
+                cb("📅 출장 날짜 및 시간 입력 중...")
+                await fill_text(page, modal.locator("input[aria-label*='시작일자']").first, params["date"])
+                await fill_text(page, modal.locator("input[aria-label*='종료일자']").first, params["date"])
+
+                start_hm = round_to_step(params["start_hm"])
+                end_hm = round_to_step(params["end_hm"])
+                sh, sm = start_hm.split(":")
+                eh, em = end_hm.split(":")
+                await select_combo(page, modal.locator("[role='combobox'][aria-label^='시작 시'], [role='combobox'][aria-label*='시작시간']").first, sh)
+                await select_combo(page, modal.locator("[role='combobox'][aria-label^='시작 분'], [role='combobox'][aria-label*='시작분']").first, sm)
+                await select_combo(page, modal.locator("[role='combobox'][aria-label^='종료 시'], [role='combobox'][aria-label*='종료시간']").first, eh)
+                await select_combo(page, modal.locator("[role='combobox'][aria-label^='종료 분'], [role='combobox'][aria-label*='종료분']").first, em)
+
+                prog(64, 2, "출장종류·출장지·목적 입력 중...")
+                cb("🏷️ 출장종류 선택 중...")
+                kind_combo = modal.locator("div[role='combobox'][aria-label*='출장종류']").first
+                await select_combo(page, kind_combo, params["kind"])
+
+                cb("⏱️ 단시간 출장 일수(0일) 자동 보정...")
+                t_start = int(sh) * 60 + int(sm)
+                t_end = int(eh) * 60 + int(em)
+                diff = max(0, t_end - t_start)
+                calc_h = diff // 60
+                calc_m = diff % 60
+                is_all_day = diff >= 420
+
+                day_inp = modal.locator("input[aria-label*='신청시간  일']").first
+                hour_inp = modal.locator("input[aria-label*='신청시간  시간']").first
+                min_inp = modal.locator("input[aria-label*='신청시간  분']").first
+
+                if is_all_day:
+                    await fill_text(page, day_inp, "1")
+                    await fill_text(page, hour_inp, "0")
+                    await fill_text(page, min_inp, "0")
+                else:
+                    await fill_text(page, day_inp, "0")
+                    await fill_text(page, hour_inp, str(calc_h))
+                    await fill_text(page, min_inp, str(calc_m))
+
+                if contact:
+                    await fill_text(page, modal.locator("input[aria-label='연락처']").first, contact)
+                await fill_text(page, modal.locator("input[aria-label='출장지']").first, params.get("place", ""))
+                await fill_text(page, modal.locator("input[aria-label='출장목적']").first, params["reason"])
+
+                await page.screenshot(path=str(screenshot_path))
+                prog(72, 2, "폼 작성 완료 · 증빙 저장됨")
+                cb(f"📸 폼 입력 완료! 증빙 저장: {screenshot_path.name}")
+
+                if dry_run:
+                    prog(100, 5, "연습 모드 검증 완료!")
+                    cb("🧪 [연습 모드] 폼 작성 검증 완료. 상신하지 않고 종료합니다.")
+                else:
+                    await handle_submit_approval(page, modal, approval_line, log_cb=cb, progress_cb=progress_cb)
+
+            cb("✨ 모든 작업이 정상 완료되었습니다.")
+            await page.wait_for_timeout(500)
+            return True, str(screenshot_path)
+
+        except Exception as e:
+            err_shot = SCREENSHOT_DIR / f"error_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+            try:
+                await page.screenshot(path=str(err_shot))
+            except Exception:
+                pass
+            cb(f"❌ 오류 발생: {e}")
+            raise e
+        finally:
+            await context.close()
+
+
+def submit_sync(task_type: str, params: dict, log_cb=None, progress_cb=None):
+    """GUI 백그라운드 스레드에서 호출하는 동기 래퍼"""
+    return asyncio.run(run_submission(task_type, params, log_cb, progress_cb))

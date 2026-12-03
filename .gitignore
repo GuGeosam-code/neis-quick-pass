@@ -1,0 +1,19 @@
+# Python / Virtualenv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# PyInstaller build artifacts & binaries (upload .exe to GitHub Releases)
+build/
+dist/
+*.spec
+
+# Runtime / Local user data / Secrets
+.env
+teacher_config.json
+schedule.json
+chrome_profile*/
+screenshots/
+*.png
+*.log

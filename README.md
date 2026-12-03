@@ -1,0 +1,36 @@
+# 나이스 간편 복무·출장 상신 (NEIS Quick Pass)
+
+교원의 나이스(NEIS) 반복 복무·출장 상신 업무를 **백그라운드(크롬 창 숨김) 원클릭**으로 처리하는 Windows 데스크톱 앱입니다.
+
+## 주요 기능
+* **📋 복무 신청**: 조퇴·외출·지각·병조퇴·병외출·병지각 (우리 학교 일과표 기반 교시별 원클릭 프리셋 지원)
+* **⏰ 초과근무**: 시간외 근무·휴일 근무 (퇴근 시각 기준 1시간 공제 포함 빠른 선택, 기본 결재선 `조퇴`)
+* **📚 41조연수**: 교육공무원법 제41조 연수 기간·목적지·사유 입력 (기본 결재선 `연구`)
+* **🚗 출장 신청**: 관내·관외 출장 (단시간 출장 0일 자동 보정)
+* **🕒 일과표 설정**: 학교별 출근·퇴근·점심 및 1~7교시 종료 시각을 5분 단위로 설정·저장 (`%LOCALAPPDATA%\neis-automation\schedule.json`)
+* **📊 직관적 진행률 UI**: 5단계 스텝 표시기(`로그인 → 메뉴이동 → 폼 작성 → 결재선 → 상신완료`) + 실시간 퍼센트(%) 게이지
+* **🔒 개인정보 및 보안 격리**: 인증서 암호는 Windows 자격 증명 관리자(`keyring`)에 저장, 설정·프로필·증빙 캡처는 각 PC의 `%LOCALAPPDATA%\neis-automation\`에 저장
+
+## 사전 준비 (사용자 PC)
+1. **Chrome 브라우저** 설치
+2. **GPKI 인증서** (`C:\GPKI\Certificate\class2`) 보유
+3. 나이스(NEIS)에 본인 **개인결재선 프리셋**(예: `조퇴`, `연구`, `출장`) 사전 등록
+   * ⚠️ 개인결재선의 **최종 결재자는 반드시 `결재`**(검토 X)로 지정되어 있어야 합니다.
+
+## 개발 환경 실행 및 단일 `.exe` 빌드
+```powershell
+# 1. 가상환경 생성 및 패키지 설치
+python -m venv .venv
+.\.venv\Scripts\pip install -r requirements.txt
+
+# 2. 소스 직접 실행
+.\.venv\Scripts\pythonw.exe QuickBokmu.pyw
+
+# 3. 단일 실행 파일(.exe, --onefile) 빌드
+powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
+# -> dist\나이스간편복무출장.exe 생성
+```
+
+## Credits & License
+* 본 프로젝트는 [neis-automation-kit](https://github.com/workcalmkite-hue/neis-automation-kit) (MIT License)의 나이스 인증서 로그인 및 공지 팝업 처리 패턴을 참고하여 독립 데스크톱 앱으로 재구성했습니다.
+* 라이선스: [MIT License](LICENSE)

@@ -1,0 +1,1032 @@
+# -*- coding: utf-8 -*-
+"""나이스 간편 복무·출장 상신 데스크톱 앱 (QuickBokmu.pyw)
+
+- 다른 교사 PC에서도 별도 파이썬 설치 없이 단독 실행(.exe) 가능하도록 설계
+- 학교별 일과표(schedule.json) 기반 교시별 원클릭 복무/출장 시간 자동 완성
+- 개인정보 하드코딩 배제, %LOCALAPPDATA%\neis-automation 및 Windows 자격 증명 관리자(Keyring) 연동
+"""
+import json
+import os
+import re
+import sys
+import threading
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+if getattr(sys, "frozen", False):
+    HERE = Path(sys.executable).resolve().parent
+else:
+    HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import keyring
+import QuickBokmu_engine as engine
+
+HOURS = [f"{h:02d}" for h in range(7, 23)]
+MINUTES = [f"{m:02d}" for m in range(0, 60, 5)]
+PERIOD_KEYS = ["1교시 후", "2교시 후", "3교시 후", "4교시 후", "5교시 후", "6교시 후", "7교시 후"]
+
+
+def list_gpki_certificates():
+    folder = Path(r"C:\GPKI\Certificate\class2")
+    names = []
+    if folder.is_dir():
+        for f in sorted(folder.glob("*_sig.cer")):
+            m = re.search(r"[가-힣]+", f.name)
+            if m and m.group(0) not in names:
+                names.append(m.group(0))
+    return names
+
+
+def find_office_by_url(url: str) -> str:
+    for office, u in engine.OFFICE_NEIS_URLS.items():
+        if u == url:
+            return office
+    return "대전광역시교육청"
+
+
+class QuickBokmuApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("나이스 간편 복무·출장 상신 (NEIS Quick Pass)")
+        self.geometry("630x750")
+        self.minsize(600, 680)
+        self._apply_window_icon()
+
+        self.style = ttk.Style()
+        self.style.theme_use("clam")
+        self.style.configure(
+            "Custom.Horizontal.TProgressbar",
+            troughcolor="#E5E8E8",
+            background="#2980B9",
+            thickness=16,
+        )
+        self.style.configure(
+            "Done.Horizontal.TProgressbar",
+            troughcolor="#E5E8E8",
+            background="#27AE60",
+            thickness=16,
+        )
+        self.style.configure(
+            "Err.Horizontal.TProgressbar",
+            troughcolor="#E5E8E8",
+            background="#E74C3C",
+            thickness=16,
+        )
+
+        self.config_data = engine.load_config_safe()
+        self.schedule_data = engine.load_schedule()
+        self.is_running = False
+
+        self._build_header()
+        self._build_notebook()
+        self._build_status_panel()
+        self._check_initial_setup()
+
+    def _apply_window_icon(self):
+        base = Path(getattr(sys, "_MEIPASS", HERE))
+        ico = base / "app_icon.ico"
+        if ico.exists():
+            try:
+                self.iconbitmap(default=str(ico))
+            except Exception:
+                pass
+
+    def _build_header(self):
+        header_frame = tk.Frame(self, bg="#2C3E50", pady=10, padx=15)
+        header_frame.pack(fill=tk.X)
+
+        title_lbl = tk.Label(
+            header_frame,
+            text="🏫 나이스 간편 복무·출장 상신",
+            font=("맑은 고딕", 14, "bold"),
+            fg="#ECF0F1",
+            bg="#2C3E50",
+        )
+        title_lbl.pack(anchor="w")
+
+        self.info_lbl = tk.Label(
+            header_frame,
+            text="",
+            font=("맑은 고딕", 9),
+            fg="#BDC3C7",
+            bg="#2C3E50",
+        )
+        self.info_lbl.pack(anchor="w", pady=(2, 0))
+        self._refresh_header_info()
+
+    def _refresh_header_info(self):
+        cert = self.config_data.get("cert_name") or "(미설정)"
+        school = self.config_data.get("school_name") or "(학교 미설정)"
+        ws = self.schedule_data.get("work_start", "08:30")
+        we = self.schedule_data.get("work_end", "16:30")
+        self.info_lbl.config(text=f"인증서: {cert}  |  소속: {school}  |  근무시간: {ws}~{we}")
+
+    def _build_notebook(self):
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        self.tab_bokmu = ttk.Frame(self.notebook, padding=12)
+        self.notebook.add(self.tab_bokmu, text=" 📋 복무 ")
+        self._init_bokmu_tab()
+
+        self.tab_overtime = ttk.Frame(self.notebook, padding=12)
+        self.notebook.add(self.tab_overtime, text=" ⏰ 초과근무 ")
+        self._init_overtime_tab()
+
+        self.tab_41 = ttk.Frame(self.notebook, padding=12)
+        self.notebook.add(self.tab_41, text=" 📚 41조연수 ")
+        self._init_41_tab()
+
+        self.tab_chuljang = ttk.Frame(self.notebook, padding=12)
+        self.notebook.add(self.tab_chuljang, text=" 🚗 출장 ")
+        self._init_chuljang_tab()
+
+        self.tab_schedule = ttk.Frame(self.notebook, padding=12)
+        self.notebook.add(self.tab_schedule, text=" 🕒 일과표 ")
+        self._init_schedule_tab()
+
+        self.tab_settings = ttk.Frame(self.notebook, padding=12)
+        self.notebook.add(self.tab_settings, text=" ⚙️ 설정 ")
+        self._init_settings_tab()
+
+    def _check_initial_setup(self):
+        """최초 실행 시 인증서/암호가 미설정이면 설정 탭을 자동으로 오픈"""
+        cert = self.config_data.get("cert_name", "").strip()
+        has_pw = bool(keyring.get_password(engine.KEYRING_SERVICE, cert)) if cert else False
+        if not cert or not has_pw:
+            self.notebook.select(self.tab_settings)
+            self.log("ℹ️ 최초 설정이 필요합니다. [환경 및 자격증명] 탭에서 인증서와 비밀번호를 저장해 주세요.")
+
+    # ─────────────────────────────────────────────────────────────
+    # [탭 1] 복무 신청 화면 (일과표 연동)
+    # ─────────────────────────────────────────────────────────────
+    def _init_bokmu_tab(self):
+        t = self.tab_bokmu
+
+        # 1. 일과표 기반 원클릭 템플릿 바
+        self.bokmu_tpl_frame = ttk.LabelFrame(t, text=" 우리 학교 일과표 원클릭 (클릭 시 시간 자동 완성) ", padding=8)
+        self.bokmu_tpl_frame.pack(fill=tk.X, pady=(0, 10))
+        self._build_bokmu_schedule_buttons()
+
+        # 2. 복무 구분
+        k_frame = ttk.Frame(t)
+        k_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(k_frame, text="복무 구분:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.bokmu_kind = tk.StringVar(value="조퇴")
+        for k in ["조퇴", "외출", "지각", "병조퇴", "병외출", "병지각"]:
+            ttk.Radiobutton(k_frame, text=k, value=k, variable=self.bokmu_kind).pack(side=tk.LEFT, padx=4)
+
+        # 3. 날짜
+        d_frame = ttk.Frame(t)
+        d_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(d_frame, text="신청 일자:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.bokmu_date = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
+        ttk.Entry(d_frame, textvariable=self.bokmu_date, width=15).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(d_frame, text="오늘", command=lambda: self.bokmu_date.set(datetime.now().strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
+        ttk.Button(d_frame, text="내일", command=lambda: self.bokmu_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
+
+        # 4. 시간
+        time_frame = ttk.Frame(t)
+        time_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(time_frame, text="신청 시간:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+
+        self.bokmu_sh = ttk.Combobox(time_frame, values=HOURS, width=4, state="readonly")
+        self.bokmu_sm = ttk.Combobox(time_frame, values=MINUTES, width=4, state="readonly")
+        self.bokmu_sh.pack(side=tk.LEFT)
+        ttk.Label(time_frame, text=":").pack(side=tk.LEFT, padx=2)
+        self.bokmu_sm.pack(side=tk.LEFT)
+
+        ttk.Label(time_frame, text=" ~ ").pack(side=tk.LEFT, padx=6)
+
+        self.bokmu_eh = ttk.Combobox(time_frame, values=HOURS, width=4, state="readonly")
+        self.bokmu_em = ttk.Combobox(time_frame, values=MINUTES, width=4, state="readonly")
+        self.bokmu_eh.pack(side=tk.LEFT)
+        ttk.Label(time_frame, text=":").pack(side=tk.LEFT, padx=2)
+        self.bokmu_em.pack(side=tk.LEFT)
+
+        # 기본 시간 세팅 (6교시 후 ~ 퇴근)
+        default_st = self.schedule_data.get("periods", {}).get("6교시 후", "15:10")
+        default_et = self.schedule_data.get("work_end", "16:30")
+        self._set_bokmu_time(default_st, default_et)
+
+        # 5. 사유
+        r_frame = ttk.Frame(t)
+        r_frame.pack(fill=tk.X, pady=6)
+        ttk.Label(r_frame, text="사유/용무:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.bokmu_reason = tk.StringVar(value="개인 사유")
+        ttk.Entry(r_frame, textvariable=self.bokmu_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        # 6. 결재선
+        l_frame = ttk.Frame(t)
+        l_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(l_frame, text="적용 결재선:", width=10).pack(side=tk.LEFT)
+        self.bokmu_line = tk.StringVar(value=self.config_data.get("approval_line", "조퇴"))
+        ttk.Entry(l_frame, textvariable=self.bokmu_line, width=15).pack(side=tk.LEFT)
+        ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋 이름)", foreground="#7F8C8D").pack(side=tk.LEFT)
+
+        # 7. 실행 버튼
+        act_frame = ttk.Frame(t)
+        act_frame.pack(fill=tk.X, pady=15)
+        ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("복무", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        submit_btn = tk.Button(
+            act_frame,
+            text="🚀 결재 상신",
+            bg="#27AE60",
+            fg="white",
+            font=("맑은 고딕", 10, "bold"),
+            command=lambda: self._start_action("복무", dry_run=False),
+        )
+        submit_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 0))
+
+    def _build_bokmu_schedule_buttons(self):
+        for w in self.bokmu_tpl_frame.winfo_children():
+            w.destroy()
+
+        periods = self.schedule_data.get("periods", {})
+        ws = self.schedule_data.get("work_start", "08:30")
+        we = self.schedule_data.get("work_end", "16:30")
+        ls = self.schedule_data.get("lunch_start", "12:20")
+        le = self.schedule_data.get("lunch_end", "13:20")
+
+        row1 = ttk.Frame(self.bokmu_tpl_frame)
+        row1.pack(fill=tk.X, pady=(0, 4))
+        for pkey in ("4교시 후", "5교시 후", "6교시 후"):
+            st = periods.get(pkey, "15:10")
+            ttk.Button(
+                row1,
+                text=f"{pkey} 조퇴 ({st}~)",
+                command=lambda s=st, e=we: self._apply_bokmu_tpl("조퇴", s, e, "개인 사유"),
+            ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+
+        row2 = ttk.Frame(self.bokmu_tpl_frame)
+        row2.pack(fill=tk.X)
+        ttk.Button(
+            row2,
+            text=f"점심 외출 ({ls}~{le})",
+            command=lambda s=ls, e=le: self._apply_bokmu_tpl("외출", s, e, "개인 용무"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+
+        late_end = engine.add_minutes_hm(ws, 60)
+        ttk.Button(
+            row2,
+            text=f"오전 지각 ({ws}~{late_end})",
+            command=lambda s=ws, e=late_end: self._apply_bokmu_tpl("지각", s, e, "개인 사유"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+
+        hosp_st = periods.get("5교시 후", "14:10")
+        ttk.Button(
+            row2,
+            text=f"병원 조퇴 ({hosp_st}~)",
+            command=lambda s=hosp_st, e=we: self._apply_bokmu_tpl("병조퇴", s, e, "병원 진료"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+
+    def _set_bokmu_time(self, st: str, et: str):
+        sh, sm = engine.round_to_step(st).split(":")
+        eh, em = engine.round_to_step(et).split(":")
+        self.bokmu_sh.set(sh)
+        self.bokmu_sm.set(sm)
+        self.bokmu_eh.set(eh)
+        self.bokmu_em.set(em)
+
+    def _apply_bokmu_tpl(self, kind, st, et, reason):
+        self.bokmu_kind.set(kind)
+        self._set_bokmu_time(st, et)
+        self.bokmu_reason.set(reason)
+
+    # ─────────────────────────────────────────────────────────────
+    # [탭 2] 초과근무 신청 화면 (결재선 기본: 조퇴)
+    # ─────────────────────────────────────────────────────────────
+    def _init_overtime_tab(self):
+        t = self.tab_overtime
+
+        self.ot_tpl_frame = ttk.LabelFrame(t, text=" 빠른 선택 (퇴근시각 기준 · 1시간 공제 포함) ", padding=8)
+        self.ot_tpl_frame.pack(fill=tk.X, pady=(0, 10))
+        self._build_overtime_buttons()
+
+        k_frame = ttk.Frame(t)
+        k_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(k_frame, text="근무 종별:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.ot_kind = tk.StringVar(value="시간외 근무")
+        ttk.Radiobutton(k_frame, text="시간외 근무", value="시간외 근무", variable=self.ot_kind).pack(side=tk.LEFT, padx=4)
+        ttk.Radiobutton(k_frame, text="휴일 근무", value="휴일 근무", variable=self.ot_kind).pack(side=tk.LEFT, padx=4)
+
+        d_frame = ttk.Frame(t)
+        d_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(d_frame, text="초과근무일:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.ot_date = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
+        ttk.Entry(d_frame, textvariable=self.ot_date, width=15).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(d_frame, text="오늘", command=lambda: self.ot_date.set(datetime.now().strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
+        ttk.Button(d_frame, text="내일", command=lambda: self.ot_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
+
+        time_frame = ttk.Frame(t)
+        time_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(time_frame, text="신청 시간:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.ot_sh = ttk.Combobox(time_frame, values=HOURS, width=4, state="readonly")
+        self.ot_sm = ttk.Combobox(time_frame, values=MINUTES, width=4, state="readonly")
+        self.ot_sh.pack(side=tk.LEFT)
+        ttk.Label(time_frame, text=":").pack(side=tk.LEFT, padx=2)
+        self.ot_sm.pack(side=tk.LEFT)
+
+        ttk.Label(time_frame, text=" ~ ").pack(side=tk.LEFT, padx=6)
+
+        self.ot_eh = ttk.Combobox(time_frame, values=HOURS, width=4, state="readonly")
+        self.ot_em = ttk.Combobox(time_frame, values=MINUTES, width=4, state="readonly")
+        self.ot_eh.pack(side=tk.LEFT)
+        ttk.Label(time_frame, text=":").pack(side=tk.LEFT, padx=2)
+        self.ot_em.pack(side=tk.LEFT)
+
+        we = self.schedule_data.get("work_end", "16:00")
+        self._set_ot_time(we, engine.add_minutes_hm(we, 180))
+
+        r_frame = ttk.Frame(t)
+        r_frame.pack(fill=tk.X, pady=6)
+        ttk.Label(r_frame, text="하여야 할 일:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.ot_reason = tk.StringVar(value="수업 준비 및 생활기록부 정리")
+        ttk.Entry(r_frame, textvariable=self.ot_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        l_frame = ttk.Frame(t)
+        l_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(l_frame, text="적용 결재선:", width=11).pack(side=tk.LEFT)
+        self.ot_line = tk.StringVar(value=self.config_data.get("approval_line_overtime", "조퇴"))
+        ttk.Entry(l_frame, textvariable=self.ot_line, width=15).pack(side=tk.LEFT)
+        ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋)", foreground="#7F8C8D").pack(side=tk.LEFT)
+
+        act_frame = ttk.Frame(t)
+        act_frame.pack(fill=tk.X, pady=15)
+        ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("초과근무", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        tk.Button(
+            act_frame,
+            text="🚀 결재 상신",
+            bg="#D35400",
+            fg="white",
+            font=("맑은 고딕", 10, "bold"),
+            command=lambda: self._start_action("초과근무", dry_run=False),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 0))
+
+    def _build_overtime_buttons(self):
+        for w in self.ot_tpl_frame.winfo_children():
+            w.destroy()
+        we = self.schedule_data.get("work_end", "16:00")
+        row = ttk.Frame(self.ot_tpl_frame)
+        row.pack(fill=tk.X)
+        for net_h in (1, 2, 3, 4):
+            end_t = engine.add_minutes_hm(we, (net_h + 1) * 60)
+            ttk.Button(
+                row,
+                text=f"실 {net_h}시간 ({we}~{end_t})",
+                command=lambda s=we, e=end_t: self._apply_ot_tpl(s, e),
+            ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+
+    def _set_ot_time(self, st: str, et: str):
+        sh, sm = engine.round_to_step(st).split(":")
+        eh, em = engine.round_to_step(et).split(":")
+        self.ot_sh.set(sh)
+        self.ot_sm.set(sm)
+        self.ot_eh.set(eh)
+        self.ot_em.set(em)
+
+    def _apply_ot_tpl(self, st: str, et: str):
+        self.ot_kind.set("시간외 근무")
+        self._set_ot_time(st, et)
+
+    # ─────────────────────────────────────────────────────────────
+    # [탭 3] 41조연수 신청 화면 (결재선 기본: 연구)
+    # ─────────────────────────────────────────────────────────────
+    def _init_41_tab(self):
+        t = self.tab_41
+
+        tpl_frame = ttk.LabelFrame(t, text=" 자주 쓰는 41조연수 (클릭 시 자동 완성) ", padding=8)
+        tpl_frame.pack(fill=tk.X, pady=(0, 10))
+        btn_box = ttk.Frame(tpl_frame)
+        btn_box.pack(fill=tk.X)
+        ttk.Button(
+            btn_box,
+            text="자택 자율연수",
+            command=lambda: self._apply_41_tpl("자택 등", "수업연구 및 자율연수"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+        ttk.Button(
+            btn_box,
+            text="교재·교과 연구",
+            command=lambda: self._apply_41_tpl("도서관 및 자택", "교과 연구 및 교재 개발"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+
+        d_frame = ttk.Frame(t)
+        d_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(d_frame, text="연수 기간:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        today = datetime.now().strftime("%Y-%m-%d")
+        self.f41_start_date = tk.StringVar(value=today)
+        self.f41_end_date = tk.StringVar(value=today)
+        ttk.Entry(d_frame, textvariable=self.f41_start_date, width=12).pack(side=tk.LEFT)
+        ttk.Label(d_frame, text=" ~ ").pack(side=tk.LEFT, padx=3)
+        ttk.Entry(d_frame, textvariable=self.f41_end_date, width=12).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(d_frame, text="오늘", command=lambda: (self.f41_start_date.set(datetime.now().strftime("%Y-%m-%d")), self.f41_end_date.set(datetime.now().strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
+        ttk.Button(d_frame, text="내일", command=lambda: (self.f41_start_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")), self.f41_end_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
+
+        p_frame = ttk.Frame(t)
+        p_frame.pack(fill=tk.X, pady=6)
+        ttk.Label(p_frame, text="목적지:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.f41_place = tk.StringVar(value="자택 등")
+        ttk.Entry(p_frame, textvariable=self.f41_place).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        r_frame = ttk.Frame(t)
+        r_frame.pack(fill=tk.X, pady=6)
+        ttk.Label(r_frame, text="사유/용무:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.f41_reason = tk.StringVar(value="수업연구 및 자율연수")
+        ttk.Entry(r_frame, textvariable=self.f41_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        l_frame = ttk.Frame(t)
+        l_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(l_frame, text="적용 결재선:", width=11).pack(side=tk.LEFT)
+        self.f41_line = tk.StringVar(value=self.config_data.get("approval_line_41", "연구"))
+        ttk.Entry(l_frame, textvariable=self.f41_line, width=15).pack(side=tk.LEFT)
+        ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋)", foreground="#7F8C8D").pack(side=tk.LEFT)
+
+        act_frame = ttk.Frame(t)
+        act_frame.pack(fill=tk.X, pady=15)
+        ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("41조연수", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        tk.Button(
+            act_frame,
+            text="🚀 결재 상신",
+            bg="#8E44AD",
+            fg="white",
+            font=("맑은 고딕", 10, "bold"),
+            command=lambda: self._start_action("41조연수", dry_run=False),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 0))
+
+    def _apply_41_tpl(self, place: str, reason: str):
+        self.f41_place.set(place)
+        self.f41_reason.set(reason)
+
+    # ─────────────────────────────────────────────────────────────
+    # [탭 4] 출장 신청 화면
+    # ─────────────────────────────────────────────────────────────
+    def _init_chuljang_tab(self):
+        t = self.tab_chuljang
+
+        tpl_frame = ttk.LabelFrame(t, text=" 자주 쓰는 출장 (클릭 시 자동 완성) ", padding=8)
+        tpl_frame.pack(fill=tk.X, pady=(0, 10))
+
+        btn_box = ttk.Frame(tpl_frame)
+        btn_box.pack(fill=tk.X)
+        ttk.Button(
+            btn_box,
+            text="교육청 회의",
+            command=lambda: self._apply_chuljang_tpl("국내출장(관내)", "15:00", "17:00", "교육청", "담당자 협의회 참석"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+        ttk.Button(
+            btn_box,
+            text="연수원 연수",
+            command=lambda: self._apply_chuljang_tpl("국내출장(관내)", "14:00", "17:00", "교육연수원", "직무연수 참석"),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+        ttk.Button(
+            btn_box,
+            text="관외 종일출장",
+            command=lambda: self._apply_chuljang_tpl(
+                "국내출장(관외)",
+                self.schedule_data.get("work_start", "08:30"),
+                self.schedule_data.get("work_end", "16:30"),
+                "",
+                "워크숍 참석",
+            ),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+
+        k_frame = ttk.Frame(t)
+        k_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(k_frame, text="출장 구분:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.chuljang_kind = tk.StringVar(value="국내출장(관내)")
+        ttk.Radiobutton(k_frame, text="관내출장", value="국내출장(관내)", variable=self.chuljang_kind, command=self._on_chuljang_kind_change).pack(side=tk.LEFT, padx=4)
+        ttk.Radiobutton(k_frame, text="관외출장", value="국내출장(관외)", variable=self.chuljang_kind, command=self._on_chuljang_kind_change).pack(side=tk.LEFT, padx=4)
+
+        d_frame = ttk.Frame(t)
+        d_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(d_frame, text="출장 일자:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.chuljang_date = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
+        ttk.Entry(d_frame, textvariable=self.chuljang_date, width=15).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(d_frame, text="오늘", command=lambda: self.chuljang_date.set(datetime.now().strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
+        ttk.Button(d_frame, text="내일", command=lambda: self.chuljang_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
+
+        time_frame = ttk.Frame(t)
+        time_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(time_frame, text="출장 시간:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+
+        self.chuljang_sh = ttk.Combobox(time_frame, values=HOURS, width=4, state="readonly")
+        self.chuljang_sm = ttk.Combobox(time_frame, values=MINUTES, width=4, state="readonly")
+        self.chuljang_sh.set("14")
+        self.chuljang_sm.set("00")
+        self.chuljang_sh.pack(side=tk.LEFT)
+        ttk.Label(time_frame, text=":").pack(side=tk.LEFT, padx=2)
+        self.chuljang_sm.pack(side=tk.LEFT)
+
+        ttk.Label(time_frame, text=" ~ ").pack(side=tk.LEFT, padx=6)
+
+        self.chuljang_eh = ttk.Combobox(time_frame, values=HOURS, width=4, state="readonly")
+        self.chuljang_em = ttk.Combobox(time_frame, values=MINUTES, width=4, state="readonly")
+        self.chuljang_eh.set("17")
+        self.chuljang_em.set("00")
+        self.chuljang_eh.pack(side=tk.LEFT)
+        ttk.Label(time_frame, text=":").pack(side=tk.LEFT, padx=2)
+        self.chuljang_em.pack(side=tk.LEFT)
+
+        p_frame = ttk.Frame(t)
+        p_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(p_frame, text="출장지:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.chuljang_place = tk.StringVar(value="")
+        ttk.Entry(p_frame, textvariable=self.chuljang_place).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        r_frame = ttk.Frame(t)
+        r_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(r_frame, text="출장 목적:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.chuljang_reason = tk.StringVar(value="")
+        ttk.Entry(r_frame, textvariable=self.chuljang_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        l_frame = ttk.Frame(t)
+        l_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(l_frame, text="적용 결재선:", width=10).pack(side=tk.LEFT)
+        self.chuljang_line = tk.StringVar(value=self.config_data.get("approval_line_in", "출장"))
+        ttk.Entry(l_frame, textvariable=self.chuljang_line, width=15).pack(side=tk.LEFT)
+        ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋)", foreground="#7F8C8D").pack(side=tk.LEFT)
+
+        act_frame = ttk.Frame(t)
+        act_frame.pack(fill=tk.X, pady=15)
+        ttk.Button(act_frame, text="🧪 연습 (미상신)", command=lambda: self._start_action("출장", dry_run=True)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        submit_btn = tk.Button(
+            act_frame,
+            text="🚀 결재 상신",
+            bg="#2980B9",
+            fg="white",
+            font=("맑은 고딕", 10, "bold"),
+            command=lambda: self._start_action("출장", dry_run=False),
+        )
+        submit_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 0))
+
+    def _on_chuljang_kind_change(self):
+        kind = self.chuljang_kind.get()
+        if "관외" in kind:
+            ws_h, ws_m = engine.round_to_step(self.schedule_data.get("work_start", "08:30")).split(":")
+            we_h, we_m = engine.round_to_step(self.schedule_data.get("work_end", "16:30")).split(":")
+            self.chuljang_sh.set(ws_h)
+            self.chuljang_sm.set(ws_m)
+            self.chuljang_eh.set(we_h)
+            self.chuljang_em.set(we_m)
+            self.chuljang_line.set(self.config_data.get("approval_line_out", "출장"))
+        else:
+            self.chuljang_line.set(self.config_data.get("approval_line_in", "출장"))
+
+    def _apply_chuljang_tpl(self, kind, st, et, place, reason):
+        self.chuljang_kind.set(kind)
+        sh, sm = engine.round_to_step(st).split(":")
+        eh, em = engine.round_to_step(et).split(":")
+        self.chuljang_sh.set(sh)
+        self.chuljang_sm.set(sm)
+        self.chuljang_eh.set(eh)
+        self.chuljang_em.set(em)
+        self.chuljang_place.set(place)
+        self.chuljang_reason.set(reason)
+        if "관외" in kind:
+            self.chuljang_line.set(self.config_data.get("approval_line_out", "출장"))
+        else:
+            self.chuljang_line.set(self.config_data.get("approval_line_in", "출장"))
+
+    # ─────────────────────────────────────────────────────────────
+    # [탭 3] 일과표 설정 화면 (schedule.json)
+    # ─────────────────────────────────────────────────────────────
+    def _make_hm_picker(self, parent, hm_str: str):
+        h, m = engine.round_to_step(hm_str).split(":")
+        cb_h = ttk.Combobox(parent, values=HOURS, width=4, state="readonly")
+        cb_m = ttk.Combobox(parent, values=MINUTES, width=4, state="readonly")
+        cb_h.set(h)
+        cb_m.set(m)
+        cb_h.pack(side=tk.LEFT)
+        ttk.Label(parent, text=":").pack(side=tk.LEFT, padx=1)
+        cb_m.pack(side=tk.LEFT)
+        return cb_h, cb_m
+
+    def _init_schedule_tab(self):
+        t = self.tab_schedule
+
+        base_box = ttk.LabelFrame(t, text=" ⏰ 정규 근무시간 및 점심시간 (5분 단위) ", padding=8)
+        base_box.pack(fill=tk.X, pady=(0, 8))
+
+        r1 = ttk.Frame(base_box)
+        r1.pack(fill=tk.X, pady=3)
+        ttk.Label(r1, text="출근 ~ 퇴근:", width=13, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.sch_ws = self._make_hm_picker(r1, self.schedule_data.get("work_start", "08:30"))
+        ttk.Label(r1, text="  ~  ").pack(side=tk.LEFT)
+        self.sch_we = self._make_hm_picker(r1, self.schedule_data.get("work_end", "16:30"))
+
+        r2 = ttk.Frame(base_box)
+        r2.pack(fill=tk.X, pady=3)
+        ttk.Label(r2, text="점심 시간:", width=13, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.sch_ls = self._make_hm_picker(r2, self.schedule_data.get("lunch_start", "12:20"))
+        ttk.Label(r2, text="  ~  ").pack(side=tk.LEFT)
+        self.sch_le = self._make_hm_picker(r2, self.schedule_data.get("lunch_end", "13:20"))
+
+        per_box = ttk.LabelFrame(t, text=" 🔔 교시별 종료 시각 (조퇴 시작 기준) ", padding=8)
+        per_box.pack(fill=tk.X, pady=(0, 8))
+
+        self.sch_periods = {}
+        periods = self.schedule_data.get("periods", {})
+        grid_frame = ttk.Frame(per_box)
+        grid_frame.pack(fill=tk.X)
+
+        for idx, pkey in enumerate(PERIOD_KEYS):
+            row_i = idx // 2
+            col_i = idx % 2
+            cell = ttk.Frame(grid_frame)
+            cell.grid(row=row_i, column=col_i, sticky="w", padx=(0, 22), pady=3)
+            ttk.Label(cell, text=f"{pkey}:", width=9).pack(side=tk.LEFT)
+            self.sch_periods[pkey] = self._make_hm_picker(cell, periods.get(pkey, "15:10"))
+
+        btn_row = ttk.Frame(t)
+        btn_row.pack(fill=tk.X, pady=6)
+        ttk.Button(btn_row, text="💾 일과표 저장 및 즉시 적용", command=self._save_schedule).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        ttk.Button(btn_row, text="↩️ 기본값 복원", command=self._reset_schedule).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_row, text="📂 설정 폴더 열기", command=lambda: os.startfile(str(engine.DATA_DIR))).pack(side=tk.LEFT, padx=(4, 0))
+
+        tip = tk.Label(
+            t,
+            text="※ 나이스는 5분 단위만 입력 가능하므로 교시 종료 시각을 5분 단위로 맞춰 저장해 주세요.\n"
+                 "※ 동료 교사에게 배포 시 schedule.json 파일을 앱 폴더에 함께 두면 전 교사에게 자동 적용됩니다.",
+            font=("맑은 고딕", 8),
+            fg="#5D6D7E",
+            justify="left",
+        )
+        tip.pack(anchor="w", pady=(4, 0))
+
+    def _save_schedule(self):
+        new_sch = {
+            "work_start": f"{self.sch_ws[0].get()}:{self.sch_ws[1].get()}",
+            "work_end": f"{self.sch_we[0].get()}:{self.sch_we[1].get()}",
+            "lunch_start": f"{self.sch_ls[0].get()}:{self.sch_ls[1].get()}",
+            "lunch_end": f"{self.sch_le[0].get()}:{self.sch_le[1].get()}",
+            "periods": {k: f"{v[0].get()}:{v[1].get()}" for k, v in self.sch_periods.items()},
+        }
+        engine.save_schedule(new_sch)
+        self.schedule_data = new_sch
+        self._build_bokmu_schedule_buttons()
+        self._build_overtime_buttons()
+        self._refresh_header_info()
+        self.log("✅ 일과표가 저장되어 복무 원클릭 버튼에 즉시 반영되었습니다.")
+        messagebox.showinfo("저장 완료", "우리 학교 일과표가 저장 및 적용되었습니다.")
+
+    def _reset_schedule(self):
+        if not messagebox.askyesno("확인", "일과표를 기본값으로 복원하시겠습니까?"):
+            return
+        d = json.loads(json.dumps(engine.DEFAULT_SCHEDULE))
+        self.sch_ws[0].set(d["work_start"].split(":")[0])
+        self.sch_ws[1].set(d["work_start"].split(":")[1])
+        self.sch_we[0].set(d["work_end"].split(":")[0])
+        self.sch_we[1].set(d["work_end"].split(":")[1])
+        self.sch_ls[0].set(d["lunch_start"].split(":")[0])
+        self.sch_ls[1].set(d["lunch_start"].split(":")[1])
+        self.sch_le[0].set(d["lunch_end"].split(":")[0])
+        self.sch_le[1].set(d["lunch_end"].split(":")[1])
+        for k, (ch, cm) in self.sch_periods.items():
+            h, m = d["periods"][k].split(":")
+            ch.set(h)
+            cm.set(m)
+        self._save_schedule()
+
+    # ─────────────────────────────────────────────────────────────
+    # [탭 4] 환경 및 인증서 설정 화면
+    # ─────────────────────────────────────────────────────────────
+    def _init_settings_tab(self):
+        t = self.tab_settings
+
+        # 1. 인증서 & 비밀번호
+        sec_box = ttk.LabelFrame(t, text=" 🔐 교육행정 인증서 & Windows 자격 증명 ", padding=8)
+        sec_box.pack(fill=tk.X, pady=(0, 8))
+
+        row1 = ttk.Frame(sec_box)
+        row1.pack(fill=tk.X, pady=2)
+        ttk.Label(row1, text="인증서 선택:", width=12).pack(side=tk.LEFT)
+        cands = list_gpki_certificates()
+        current_cert = self.config_data.get("cert_name", "")
+        self.cfg_cert_name = ttk.Combobox(row1, values=cands, width=18)
+        if current_cert:
+            self.cfg_cert_name.set(current_cert)
+        elif cands:
+            self.cfg_cert_name.set(cands[0])
+        self.cfg_cert_name.pack(side=tk.LEFT, padx=(0, 6))
+        self.cfg_cert_name.bind("<<ComboboxSelected>>", lambda _e: self._refresh_pw_status())
+
+        row2 = ttk.Frame(sec_box)
+        row2.pack(fill=tk.X, pady=2)
+        ttk.Label(row2, text="인증서 암호:", width=12).pack(side=tk.LEFT)
+        self.cfg_cert_pw = ttk.Entry(row2, show="*", width=18)
+        self.cfg_cert_pw.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.pw_status_lbl = ttk.Label(row2, text="")
+        self.pw_status_lbl.pack(side=tk.LEFT)
+        self._refresh_pw_status()
+
+        ttk.Button(sec_box, text="💾 비밀번호 Windows 자격 증명에 저장", command=self._save_password_to_keyring).pack(anchor="e", pady=(4, 0))
+
+        # 2. 결재선 프리셋 매핑
+        line_box = ttk.LabelFrame(t, text=" 📑 나이스 개인결재선 프리셋 이름 ", padding=8)
+        line_box.pack(fill=tk.X, pady=(0, 8))
+
+        l1 = ttk.Frame(line_box)
+        l1.pack(fill=tk.X, pady=2)
+        ttk.Label(l1, text="복무 결재선:", width=13).pack(side=tk.LEFT)
+        self.cfg_line_bokmu = ttk.Entry(l1, width=12)
+        self.cfg_line_bokmu.insert(0, self.config_data.get("approval_line", "조퇴"))
+        self.cfg_line_bokmu.pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(l1, text="초과근무:", width=9).pack(side=tk.LEFT)
+        self.cfg_line_ot = ttk.Entry(l1, width=12)
+        self.cfg_line_ot.insert(0, self.config_data.get("approval_line_overtime", "조퇴"))
+        self.cfg_line_ot.pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(l1, text="41조연수:", width=9).pack(side=tk.LEFT)
+        self.cfg_line_41 = ttk.Entry(l1, width=12)
+        self.cfg_line_41.insert(0, self.config_data.get("approval_line_41", "연구"))
+        self.cfg_line_41.pack(side=tk.LEFT)
+
+        l2 = ttk.Frame(line_box)
+        l2.pack(fill=tk.X, pady=2)
+        ttk.Label(l2, text="관내출장:", width=13).pack(side=tk.LEFT)
+        self.cfg_line_in = ttk.Entry(l2, width=12)
+        self.cfg_line_in.insert(0, self.config_data.get("approval_line_in", "출장"))
+        self.cfg_line_in.pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(l2, text="관외출장:", width=9).pack(side=tk.LEFT)
+        self.cfg_line_out = ttk.Entry(l2, width=12)
+        self.cfg_line_out.insert(0, self.config_data.get("approval_line_out", "출장"))
+        self.cfg_line_out.pack(side=tk.LEFT)
+
+        # 3. 교육청 / 학교 / 연락처
+        info_box = ttk.LabelFrame(t, text=" 🏫 교육청 · 학교 · 연락처 ", padding=8)
+        info_box.pack(fill=tk.X, pady=(0, 8))
+
+        i0 = ttk.Frame(info_box)
+        i0.pack(fill=tk.X, pady=2)
+        ttk.Label(i0, text="시도교육청:", width=12).pack(side=tk.LEFT)
+        self.cfg_office = ttk.Combobox(i0, values=list(engine.OFFICE_NEIS_URLS.keys()), width=20, state="readonly")
+        self.cfg_office.set(find_office_by_url(self.config_data.get("neis_url", "")))
+        self.cfg_office.pack(side=tk.LEFT)
+
+        i1 = ttk.Frame(info_box)
+        i1.pack(fill=tk.X, pady=2)
+        ttk.Label(i1, text="학교명:", width=12).pack(side=tk.LEFT)
+        self.cfg_school = ttk.Entry(i1, width=20)
+        self.cfg_school.insert(0, self.config_data.get("school_name", ""))
+        self.cfg_school.pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(i1, text="연락처:", width=7).pack(side=tk.LEFT)
+        self.cfg_contact = ttk.Entry(i1, width=15)
+        self.cfg_contact.insert(0, self.config_data.get("contact", ""))
+        self.cfg_contact.pack(side=tk.LEFT)
+
+        b_row = ttk.Frame(t)
+        b_row.pack(fill=tk.X, pady=4)
+        ttk.Button(b_row, text="💾 설정 전체 저장", command=self._save_all_settings).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        ttk.Button(b_row, text="📸 증빙 캡처 폴더", command=lambda: os.startfile(str(engine.SCREENSHOT_DIR))).pack(side=tk.LEFT, padx=(4, 0))
+
+        notice = tk.Label(
+            t,
+            text="⚠️ [필독] 1. 나이스 개인결재선에서 마지막 결재자는 반드시 '결재'(검토 X)로 지정되어야 합니다.\n"
+                 "         2. 학교 밖(가정 등)에서는 EVPN 로그인 후 실행하세요. (Chrome 브라우저 필수)",
+            font=("맑은 고딕", 8),
+            fg="#C0392B",
+            justify="left",
+        )
+        notice.pack(anchor="w", pady=(4, 0))
+
+    def _refresh_pw_status(self):
+        cert = self.cfg_cert_name.get().strip()
+        saved_pw = keyring.get_password(engine.KEYRING_SERVICE, cert) if cert else None
+        if saved_pw:
+            self.pw_status_lbl.config(text="● 암호 저장됨", foreground="#27AE60")
+        else:
+            self.pw_status_lbl.config(text="○ 암호 미저장", foreground="#E74C3C")
+
+    def _save_password_to_keyring(self):
+        cert = self.cfg_cert_name.get().strip()
+        pw = self.cfg_cert_pw.get().strip()
+        if not cert:
+            messagebox.showwarning("경고", "인증서를 선택하거나 이름을 입력해 주세요.")
+            return
+        if not pw:
+            messagebox.showwarning("경고", "비밀번호를 입력해 주세요.")
+            return
+        try:
+            keyring.set_password(engine.KEYRING_SERVICE, cert, pw)
+            self.cfg_cert_pw.delete(0, tk.END)
+            self._refresh_pw_status()
+            # 인증서 이름도 함께 설정에 반영
+            self.config_data["cert_name"] = cert
+            engine.save_config_safe({"cert_name": cert})
+            self._refresh_header_info()
+            messagebox.showinfo("성공", f"인증서 '{cert}'의 비밀번호가 Windows 자격 증명 관리자에 안전하게 저장되었습니다.")
+        except Exception as e:
+            messagebox.showerror("오류", f"비밀번호 저장 실패: {e}")
+
+    def _save_all_settings(self):
+        office = self.cfg_office.get()
+        updates = {
+            "neis_url": engine.OFFICE_NEIS_URLS.get(office, engine.DEFAULT_CONFIG["neis_url"]),
+            "school_name": self.cfg_school.get().strip(),
+            "cert_name": self.cfg_cert_name.get().strip(),
+            "contact": self.cfg_contact.get().strip(),
+            "approval_line": self.cfg_line_bokmu.get().strip(),
+            "approval_line_overtime": self.cfg_line_ot.get().strip(),
+            "approval_line_41": self.cfg_line_41.get().strip(),
+            "approval_line_in": self.cfg_line_in.get().strip(),
+            "approval_line_out": self.cfg_line_out.get().strip(),
+        }
+        engine.save_config_safe(updates)
+        self.config_data.update(updates)
+        self.bokmu_line.set(updates["approval_line"] or "조퇴")
+        self.ot_line.set(updates["approval_line_overtime"] or "조퇴")
+        self.f41_line.set(updates["approval_line_41"] or "연구")
+        self._on_chuljang_kind_change()
+        self._refresh_header_info()
+        self._refresh_pw_status()
+        messagebox.showinfo("성공", "설정이 저장되었습니다.")
+
+    # ─────────────────────────────────────────────────────────────
+    # 상태 패널 및 실행 엔진 연동 (직관적 5단계 + % 진행률)
+    # ─────────────────────────────────────────────────────────────
+    def _build_status_panel(self):
+        panel = ttk.LabelFrame(self, text=" 진행 상황 및 로그 ", padding=8)
+        panel.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
+
+        # 5단계 시각적 스텝 표시기
+        step_frame = ttk.Frame(panel)
+        step_frame.pack(fill=tk.X, pady=(0, 6))
+        self.step_names = ["① 로그인", "② 메뉴이동", "③ 폼 작성", "④ 결재선", "⑤ 상신완료"]
+        self.step_labels = []
+        for idx, name in enumerate(self.step_names):
+            lbl = tk.Label(
+                step_frame,
+                text=name,
+                font=("맑은 고딕", 8, "bold"),
+                bg="#ECEFF1",
+                fg="#7F8C8D",
+                padx=6,
+                pady=3,
+                relief="flat",
+            )
+            lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+            self.step_labels.append(lbl)
+
+        # 현재 상태 텍스트 + 굵은 퍼센트 숫자
+        top_row = ttk.Frame(panel)
+        top_row.pack(fill=tk.X, pady=(0, 4))
+        self.status_lbl = ttk.Label(top_row, text="대기 중 (항목을 선택하고 상신을 누르세요)", font=("맑은 고딕", 9, "bold"))
+        self.status_lbl.pack(side=tk.LEFT, anchor="w")
+        self.pct_lbl = tk.Label(top_row, text="0%", font=("맑은 고딕", 11, "bold"), fg="#2980B9")
+        self.pct_lbl.pack(side=tk.RIGHT)
+
+        self.progress = ttk.Progressbar(
+            panel,
+            mode="determinate",
+            maximum=100,
+            value=0,
+            style="Custom.Horizontal.TProgressbar",
+        )
+        self.progress.pack(fill=tk.X, pady=(0, 6))
+
+        self.log_txt = tk.Text(panel, height=5, font=("Consolas", 9), bg="#F8F9F9", relief="flat")
+        self.log_txt.pack(fill=tk.BOTH, expand=True)
+
+    def _update_step_badges(self, current_step: int, is_error: bool = False):
+        """current_step: -1(대기), 0~4(진행 중), 5(전체 완료)"""
+        for idx, lbl in enumerate(self.step_labels):
+            base = self.step_names[idx]
+            if current_step < 0:
+                lbl.config(text=base, bg="#ECEFF1", fg="#7F8C8D")
+            elif idx < current_step:
+                lbl.config(text=f"✔ {base[2:]}", bg="#D4EFDF", fg="#196F3D")
+            elif idx == current_step:
+                if is_error:
+                    lbl.config(text=f"✕ {base[2:]}", bg="#FADBD8", fg="#922B21")
+                else:
+                    lbl.config(text=f"▶ {base[2:]}", bg="#D6EAF8", fg="#1B4F72")
+            else:
+                lbl.config(text=base, bg="#ECEFF1", fg="#95A5A6")
+
+    def set_progress(self, pct: int, step_idx: int, label: str):
+        self.after(0, self._apply_progress, pct, step_idx, label)
+
+    def _apply_progress(self, pct: int, step_idx: int, label: str):
+        self.progress["value"] = pct
+        self.pct_lbl.config(text=f"{pct}%")
+        self.status_lbl.config(text=label)
+        self._current_step_idx = step_idx
+        if pct >= 100:
+            self.progress.config(style="Done.Horizontal.TProgressbar")
+            self.pct_lbl.config(fg="#27AE60")
+        else:
+            self.progress.config(style="Custom.Horizontal.TProgressbar")
+            self.pct_lbl.config(fg="#2980B9")
+        self._update_step_badges(step_idx)
+
+    def log(self, msg):
+        self.after(0, self._append_log, msg)
+
+    def _append_log(self, msg):
+        ts = datetime.now().strftime("%H:%M:%S")
+        self.log_txt.insert(tk.END, f"[{ts}] {msg}\n")
+        self.log_txt.see(tk.END)
+
+    def _start_action(self, task_type, dry_run=False):
+        if self.is_running:
+            messagebox.showwarning("알림", "이미 작업이 진행 중입니다.")
+            return
+
+        if task_type == "복무":
+            params = {
+                "kind": self.bokmu_kind.get(),
+                "date": self.bokmu_date.get(),
+                "start_hm": f"{self.bokmu_sh.get()}:{self.bokmu_sm.get()}",
+                "end_hm": f"{self.bokmu_eh.get()}:{self.bokmu_em.get()}",
+                "reason": self.bokmu_reason.get(),
+                "approval_line": self.bokmu_line.get(),
+                "dry_run": dry_run,
+            }
+        elif task_type == "초과근무":
+            params = {
+                "kind": self.ot_kind.get(),
+                "date": self.ot_date.get(),
+                "start_hm": f"{self.ot_sh.get()}:{self.ot_sm.get()}",
+                "end_hm": f"{self.ot_eh.get()}:{self.ot_em.get()}",
+                "reason": self.ot_reason.get(),
+                "approval_line": self.ot_line.get(),
+                "dry_run": dry_run,
+            }
+        elif task_type == "41조연수":
+            params = {
+                "start_date": self.f41_start_date.get().strip(),
+                "end_date": self.f41_end_date.get().strip(),
+                "place": self.f41_place.get(),
+                "reason": self.f41_reason.get(),
+                "approval_line": self.f41_line.get(),
+                "dry_run": dry_run,
+            }
+            if not params["place"].strip():
+                messagebox.showwarning("경고", "목적지를 입력해 주세요.")
+                return
+        else:
+            params = {
+                "kind": self.chuljang_kind.get(),
+                "date": self.chuljang_date.get(),
+                "start_hm": f"{self.chuljang_sh.get()}:{self.chuljang_sm.get()}",
+                "end_hm": f"{self.chuljang_eh.get()}:{self.chuljang_em.get()}",
+                "place": self.chuljang_place.get(),
+                "reason": self.chuljang_reason.get(),
+                "approval_line": self.chuljang_line.get(),
+                "dry_run": dry_run,
+            }
+            if not params["place"].strip():
+                messagebox.showwarning("경고", "출장지를 입력해 주세요.")
+                return
+
+        if not params["reason"].strip():
+            messagebox.showwarning("경고", "사유(또는 출장 목적)를 입력해 주세요.")
+            return
+
+        self.is_running = True
+        self._current_step_idx = 0
+        self._apply_progress(2, 0, f"{task_type} 상신 준비 중...")
+        self.log(f"▶ {task_type} 상신 작업 시작... (모드: {'연습' if dry_run else '실제 상신'})")
+
+        threading.Thread(target=self._worker_thread, args=(task_type, params), daemon=True).start()
+
+    def _worker_thread(self, task_type, params):
+        try:
+            ok, shot_path = engine.submit_sync(task_type, params, log_cb=self.log, progress_cb=self.set_progress)
+            self.after(0, self._on_success, task_type, params["dry_run"], shot_path)
+        except Exception as e:
+            self.after(0, self._on_failure, str(e))
+        finally:
+            self.after(0, self._on_finished)
+
+    def _on_success(self, task_type, dry_run, shot_path):
+        self._apply_progress(100, 5, f"{task_type} {'연습 검증' if dry_run else '결재 상신'} 완료!")
+        mode_str = "연습 검증" if dry_run else "결재 상신"
+        msg = f"{task_type} {mode_str}이(가) 완료되었습니다!\n\n증빙 사진: {Path(shot_path).name}"
+        if messagebox.askyesno("완료", f"{msg}\n\n화면 캡처 이미지를 확인하시겠습니까?"):
+            os.system(f'explorer.exe /select,"{shot_path}"')
+
+    def _on_failure(self, err_msg):
+        step = getattr(self, "_current_step_idx", 0)
+        self.progress.config(style="Err.Horizontal.TProgressbar")
+        self.pct_lbl.config(fg="#E74C3C")
+        self.status_lbl.config(text="❌ 오류로 중단되었습니다")
+        self._update_step_badges(step, is_error=True)
+        messagebox.showerror("오류", f"작업 중 오류가 발생했습니다:\n\n{err_msg}")
+
+    def _on_finished(self):
+        self.is_running = False
+
+
+if __name__ == "__main__":
+    app = QuickBokmuApp()
+    app.mainloop()
