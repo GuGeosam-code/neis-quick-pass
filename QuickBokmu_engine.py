@@ -31,6 +31,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 CONFIG_FILE = DATA_DIR / "teacher_config.json"
 SCHEDULE_FILE = DATA_DIR / "schedule.json"
+HISTORY_FILE = DATA_DIR / "history.json"
 PROFILE_DIR = DATA_DIR / "chrome_profile_quickbokmu"
 SCREENSHOT_DIR = DATA_DIR / "screenshots"
 SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -153,6 +154,78 @@ def save_schedule(schedule_data: dict) -> None:
     tmp = SCHEDULE_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(schedule_data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, SCHEDULE_FILE)
+
+
+def load_history() -> dict:
+    """과거 상신 기록 및 필드별 최근 사용 문구 로드"""
+    default_hist = {"recent_phrases": {}, "records": []}
+    if HISTORY_FILE.exists():
+        try:
+            loaded = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                default_hist["recent_phrases"] = loaded.get("recent_phrases", {}) or {}
+                default_hist["records"] = loaded.get("records", []) or []
+        except Exception:
+            pass
+    return default_hist
+
+
+def save_history(hist: dict) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = HISTORY_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, HISTORY_FILE)
+
+
+def record_submission_history(task_type: str, params: dict) -> dict:
+    """상신/연습 완료 시 최근 사용 문구와 상신 이력을 history.json에 누적 저장"""
+    hist = load_history()
+    rp = hist.setdefault("recent_phrases", {})
+
+    def push_phrase(key: str, val: str):
+        val = (val or "").strip()
+        if not val:
+            return
+        lst = [x for x in rp.get(key, []) if x != val]
+        lst.insert(0, val)
+        rp[key] = lst[:15]
+
+    reason = params.get("reason", "")
+    place = params.get("place", "")
+    if task_type == "복무":
+        push_phrase("bokmu_reason", reason)
+    elif task_type == "초과근무":
+        push_phrase("ot_reason", reason)
+    elif task_type == "41조연수":
+        push_phrase("f41_reason", reason)
+        push_phrase("f41_place", place)
+    elif task_type == "출장":
+        push_phrase("chuljang_reason", reason)
+        push_phrase("chuljang_place", place)
+    elif task_type == "특별휴가":
+        push_phrase("sp_reason", reason)
+
+    s_date = params.get("start_date") or params.get("date", "")
+    e_date = params.get("end_date") or s_date
+    period = s_date if s_date == e_date else f"{s_date}~{e_date}"
+    time_str = f"{params.get('start_hm', '')}~{params.get('end_hm', '')}" if params.get("start_hm") else "종일"
+
+    rec = {
+        "submitted_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "task_type": task_type,
+        "kind": params.get("kind", task_type),
+        "period": period,
+        "time": time_str,
+        "place": place,
+        "reason": reason,
+        "approval_line": params.get("approval_line", ""),
+        "dry_run": bool(params.get("dry_run", False)),
+    }
+    records = hist.setdefault("records", [])
+    records.insert(0, rec)
+    hist["records"] = records[:50]
+    save_history(hist)
+    return hist
 
 
 def round_to_step(hm: str, step: int = 5) -> str:

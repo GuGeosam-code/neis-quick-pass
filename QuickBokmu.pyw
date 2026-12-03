@@ -31,6 +31,54 @@ HOURS = [f"{h:02d}" for h in range(7, 23)]
 MINUTES = [f"{m:02d}" for m in range(0, 60, 5)]
 PERIOD_KEYS = ["1교시 후", "2교시 후", "3교시 후", "4교시 후", "5교시 후", "6교시 후", "7교시 후"]
 
+STANDARD_PHRASES = {
+    "bokmu_reason": [
+        "가사",
+        "개인 사유",
+        "병원 진료",
+        "치료 및 휴식",
+        "건강검진",
+        "은행 업무",
+    ],
+    "ot_reason": [
+        "자율학습 지도",
+        "수업 준비 및 생활기록부 정리",
+        "평가 문항 검토 및 학년 업무",
+        "학급 업무 및 진학 상담",
+        "방과후 및 교과 지도 준비",
+    ],
+    "f41_place": [
+        "자택 등",
+        "자택 및 도서관",
+        "도서관",
+    ],
+    "f41_reason": [
+        "수업 연구 및 자율연수",
+        "교과 연구 및 교재 개발",
+        "수업 자료 개발 및 자기계발",
+    ],
+    "chuljang_place": [
+        "대전광역시교육청",
+        "대전교육연수원",
+        "교육청",
+        "교육연수원",
+    ],
+    "chuljang_reason": [
+        "담당자 협의회 참석",
+        "직무연수 참석",
+        "워크숍 참석",
+        "현장체험학습 학생 인솔",
+        "진학 설명회 참석",
+    ],
+    "sp_reason": [
+        "자녀 학교 공식 행사 참석",
+        "미성년 자녀 병원 진료 동행",
+        "가족 질병 간호",
+        "경조사 참석",
+        "자녀 돌봄",
+    ],
+}
+
 
 def list_gpki_certificates():
     folder = Path(r"C:\GPKI\Certificate\class2")
@@ -195,6 +243,8 @@ class QuickBokmuApp(tk.Tk):
 
         self.config_data = engine.load_config_safe()
         self.schedule_data = engine.load_schedule()
+        self.history_data = engine.load_history()
+        self.phrase_combos = {}
         self.is_running = False
 
         self._build_header()
@@ -215,14 +265,31 @@ class QuickBokmuApp(tk.Tk):
         header_frame = tk.Frame(self, bg="#2C3E50", pady=10, padx=15)
         header_frame.pack(fill=tk.X)
 
+        top_row = tk.Frame(header_frame, bg="#2C3E50")
+        top_row.pack(fill=tk.X)
+
         title_lbl = tk.Label(
-            header_frame,
+            top_row,
             text="🏫 나이스 간편 복무·출장 상신",
             font=("맑은 고딕", 14, "bold"),
             fg="#ECF0F1",
             bg="#2C3E50",
         )
-        title_lbl.pack(anchor="w")
+        title_lbl.pack(side=tk.LEFT, anchor="w")
+
+        tk.Button(
+            top_row,
+            text="📜 상신 기록",
+            font=("맑은 고딕", 9, "bold"),
+            bg="#34495E",
+            fg="#ECF0F1",
+            activebackground="#4A6572",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            padx=10,
+            pady=3,
+            command=self._open_history_window,
+        ).pack(side=tk.RIGHT)
 
         self.info_lbl = tk.Label(
             header_frame,
@@ -233,6 +300,136 @@ class QuickBokmuApp(tk.Tk):
         )
         self.info_lbl.pack(anchor="w", pady=(2, 0))
         self._refresh_header_info()
+
+    def _get_phrase_values(self, key: str) -> list:
+        recent = self.history_data.get("recent_phrases", {}).get(key, [])
+        defaults = STANDARD_PHRASES.get(key, [])
+        merged = []
+        for item in list(recent) + list(defaults):
+            if item and item not in merged:
+                merged.append(item)
+        return merged
+
+    def _make_phrase_combo(self, parent, key: str, var: tk.StringVar, default_fallback: str = ""):
+        vals = self._get_phrase_values(key)
+        cb = ttk.Combobox(parent, textvariable=var, values=vals, state="normal")
+        cb.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        if not var.get():
+            var.set(vals[0] if vals else default_fallback)
+        self.phrase_combos[key] = cb
+        return cb
+
+    def _refresh_all_phrase_combos(self):
+        for key, cb in self.phrase_combos.items():
+            cb["values"] = self._get_phrase_values(key)
+
+    def _open_history_window(self):
+        win = tk.Toplevel(self)
+        win.title("과거 상신 기록 (최근 50건)")
+        win.geometry("720x420")
+        win.transient(self)
+
+        top = ttk.Frame(win, padding=(10, 8, 10, 4))
+        top.pack(fill=tk.X)
+        ttk.Label(top, text="항목을 더블클릭하면 해당 탭 입력란에 그대로 불러옵니다.", font=("맑은 고딕", 9), foreground="#5D6D7E").pack(side=tk.LEFT)
+        ttk.Button(top, text="기록 비우기", command=lambda: self._clear_history(win)).pack(side=tk.RIGHT)
+
+        cols = ("at", "mode", "type", "period", "time", "reason")
+        tree = ttk.Treeview(win, columns=cols, show="headings", height=14)
+        tree.heading("at", text="실행 일시")
+        tree.heading("mode", text="구분")
+        tree.heading("type", text="종류")
+        tree.heading("period", text="기간")
+        tree.heading("time", text="시간")
+        tree.heading("reason", text="사유 / 목적")
+        tree.column("at", width=115, anchor="center")
+        tree.column("mode", width=55, anchor="center")
+        tree.column("type", width=105, anchor="center")
+        tree.column("period", width=110, anchor="center")
+        tree.column("time", width=85, anchor="center")
+        tree.column("reason", width=220, anchor="w")
+
+        sb = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(10, 0), pady=(0, 10))
+        sb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 10), pady=(0, 10))
+
+        records = self.history_data.get("records", [])
+        for idx, rec in enumerate(records):
+            mode_txt = "연습" if rec.get("dry_run") else "상신"
+            reason_disp = f"[{rec['place']}] {rec.get('reason', '')}" if rec.get("place") else rec.get("reason", "")
+            tree.insert("", tk.END, iid=str(idx), values=(
+                rec.get("submitted_at", ""),
+                mode_txt,
+                rec.get("kind", rec.get("task_type", "")),
+                rec.get("period", ""),
+                rec.get("time", ""),
+                reason_disp,
+            ))
+
+        def on_dbl(_e):
+            sel = tree.selection()
+            if not sel:
+                return
+            rec = records[int(sel[0])]
+            self._load_record_to_form(rec)
+            win.destroy()
+
+        tree.bind("<Double-1>", on_dbl)
+
+    def _clear_history(self, win):
+        if not messagebox.askyesno("확인", "저장된 과거 상신 기록과 최근 문구를 모두 초기화하시겠습니까?"):
+            return
+        self.history_data = {"recent_phrases": {}, "records": []}
+        engine.save_history(self.history_data)
+        self._refresh_all_phrase_combos()
+        win.destroy()
+        messagebox.showinfo("완료", "상신 기록이 초기화되었습니다.")
+
+    def _load_record_to_form(self, rec: dict):
+        t = rec.get("task_type", "")
+        reason = rec.get("reason", "")
+        place = rec.get("place", "")
+        kind = rec.get("kind", "")
+        line = rec.get("approval_line", "")
+        if t == "복무":
+            self.notebook.select(self.tab_bokmu)
+            if kind:
+                self.bokmu_kind.set(kind)
+            self.bokmu_reason.set(reason)
+            if line:
+                self.bokmu_line.set(line)
+        elif t == "초과근무":
+            self.notebook.select(self.tab_overtime)
+            if kind:
+                self.ot_kind.set(kind)
+            self.ot_reason.set(reason)
+            if line:
+                self.ot_line.set(line)
+        elif t == "41조연수":
+            self.notebook.select(self.tab_41)
+            if place:
+                self.f41_place.set(place)
+            self.f41_reason.set(reason)
+            if line:
+                self.f41_line.set(line)
+        elif t == "출장":
+            self.notebook.select(self.tab_chuljang)
+            if kind:
+                self.chuljang_kind.set(kind)
+            if place:
+                self.chuljang_place.set(place)
+            self.chuljang_reason.set(reason)
+            if line:
+                self.chuljang_line.set(line)
+        elif t == "특별휴가":
+            self.notebook.select(self.tab_special)
+            if kind:
+                self.sp_kind.set(kind)
+                self._toggle_child_row()
+            self.sp_reason.set(reason)
+            if line:
+                self.sp_line.set(line)
 
     def _refresh_header_info(self):
         cert = self.config_data.get("cert_name") or "(미설정)"
@@ -347,8 +544,8 @@ class QuickBokmuApp(tk.Tk):
         r_frame = ttk.Frame(t)
         r_frame.pack(fill=tk.X, pady=6)
         ttk.Label(r_frame, text="사유/용무:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
-        self.bokmu_reason = tk.StringVar(value="개인 사유")
-        ttk.Entry(r_frame, textvariable=self.bokmu_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.bokmu_reason = tk.StringVar(value="")
+        self._make_phrase_combo(r_frame, "bokmu_reason", self.bokmu_reason, "개인 사유")
 
         # 6. 결재선
         l_frame = ttk.Frame(t)
@@ -529,8 +726,8 @@ class QuickBokmuApp(tk.Tk):
         r_frame = ttk.Frame(t)
         r_frame.pack(fill=tk.X, pady=6)
         ttk.Label(r_frame, text="사유/용무:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
-        self.sp_reason = tk.StringVar(value="자녀 학교 행사 참석")
-        ttk.Entry(r_frame, textvariable=self.sp_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.sp_reason = tk.StringVar(value="")
+        self._make_phrase_combo(r_frame, "sp_reason", self.sp_reason, "자녀 학교 공식 행사 참석")
 
         l_frame = ttk.Frame(t)
         l_frame.pack(fill=tk.X, pady=4)
@@ -620,8 +817,8 @@ class QuickBokmuApp(tk.Tk):
         r_frame = ttk.Frame(t)
         r_frame.pack(fill=tk.X, pady=6)
         ttk.Label(r_frame, text="하여야 할 일:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
-        self.ot_reason = tk.StringVar(value="수업 준비 및 생활기록부 정리")
-        ttk.Entry(r_frame, textvariable=self.ot_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.ot_reason = tk.StringVar(value="")
+        self._make_phrase_combo(r_frame, "ot_reason", self.ot_reason, "자율학습 지도")
 
         l_frame = ttk.Frame(t)
         l_frame.pack(fill=tk.X, pady=4)
@@ -706,14 +903,14 @@ class QuickBokmuApp(tk.Tk):
         p_frame = ttk.Frame(t)
         p_frame.pack(fill=tk.X, pady=6)
         ttk.Label(p_frame, text="목적지:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
-        self.f41_place = tk.StringVar(value="자택 등")
-        ttk.Entry(p_frame, textvariable=self.f41_place).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.f41_place = tk.StringVar(value="")
+        self._make_phrase_combo(p_frame, "f41_place", self.f41_place, "자택 등")
 
         r_frame = ttk.Frame(t)
         r_frame.pack(fill=tk.X, pady=6)
         ttk.Label(r_frame, text="사유/용무:", width=11, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
-        self.f41_reason = tk.StringVar(value="수업연구 및 자율연수")
-        ttk.Entry(r_frame, textvariable=self.f41_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.f41_reason = tk.StringVar(value="")
+        self._make_phrase_combo(r_frame, "f41_reason", self.f41_reason, "수업 연구 및 자율연수")
 
         l_frame = ttk.Frame(t)
         l_frame.pack(fill=tk.X, pady=4)
@@ -818,13 +1015,13 @@ class QuickBokmuApp(tk.Tk):
         p_frame.pack(fill=tk.X, pady=4)
         ttk.Label(p_frame, text="출장지:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
         self.chuljang_place = tk.StringVar(value="")
-        ttk.Entry(p_frame, textvariable=self.chuljang_place).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self._make_phrase_combo(p_frame, "chuljang_place", self.chuljang_place, "대전광역시교육청")
 
         r_frame = ttk.Frame(t)
         r_frame.pack(fill=tk.X, pady=4)
         ttk.Label(r_frame, text="출장 목적:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
         self.chuljang_reason = tk.StringVar(value="")
-        ttk.Entry(r_frame, textvariable=self.chuljang_reason).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self._make_phrase_combo(r_frame, "chuljang_reason", self.chuljang_reason, "담당자 협의회 참석")
 
         l_frame = ttk.Frame(t)
         l_frame.pack(fill=tk.X, pady=4)
@@ -1305,13 +1502,17 @@ class QuickBokmuApp(tk.Tk):
     def _worker_thread(self, task_type, params):
         try:
             ok, shot_path = engine.submit_sync(task_type, params, log_cb=self.log, progress_cb=self.set_progress)
-            self.after(0, self._on_success, task_type, params["dry_run"], shot_path)
+            new_hist = engine.record_submission_history(task_type, params)
+            self.after(0, self._on_success, task_type, params["dry_run"], shot_path, new_hist)
         except Exception as e:
             self.after(0, self._on_failure, str(e))
         finally:
             self.after(0, self._on_finished)
 
-    def _on_success(self, task_type, dry_run, shot_path):
+    def _on_success(self, task_type, dry_run, shot_path, new_hist=None):
+        if new_hist is not None:
+            self.history_data = new_hist
+            self._refresh_all_phrase_combos()
         self._apply_progress(100, 5, f"{task_type} {'연습 검증' if dry_run else '결재 상신'} 완료!")
         mode_str = "연습 검증" if dry_run else "결재 상신"
         msg = f"{task_type} {mode_str}이(가) 완료되었습니다!\n\n증빙 사진: {Path(shot_path).name}"
