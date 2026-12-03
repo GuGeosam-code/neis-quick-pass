@@ -502,7 +502,7 @@ class QuickBokmuApp(tk.Tk):
         we = self.schedule_data.get("work_end", "16:00")
         row = ttk.Frame(self.ot_tpl_frame)
         row.pack(fill=tk.X)
-        for h in (1, 2, 3, 4):
+        for h in (1, 2, 3, 4, 5):
             end_t = engine.add_minutes_hm(we, h * 60)
             ttk.Button(
                 row,
