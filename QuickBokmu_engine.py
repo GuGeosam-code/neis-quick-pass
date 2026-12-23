@@ -493,6 +493,9 @@ async def handle_submit_approval(page: Page, modal_dialog, approval_line_name: s
     await safe_click(page, personal_line_btn)
     await page.wait_for_timeout(1000)
 
+    if not (approval_line_name or "").strip():
+        raise RuntimeError("적용할 결재선 이름이 비어 있습니다. [⚙️ 설정] 탭에서 결재선 이름을 입력해 주세요.")
+
     cb(f"4. 결재선 프리셋 '{approval_line_name}' 적용 중...")
     line_dialog = page.locator("[role='dialog'][aria-label*='결재선 지정']")
     await line_dialog.wait_for(state="visible", timeout=10000)
@@ -500,6 +503,11 @@ async def handle_submit_approval(page: Page, modal_dialog, approval_line_name: s
     preset_row = line_dialog.get_by_text(approval_line_name, exact=True).first
     if await preset_row.count() == 0:
         preset_row = line_dialog.locator(f".cl-text:has-text('{approval_line_name}')").first
+    if await preset_row.count() == 0:
+        raise RuntimeError(
+            f"결재선 '{approval_line_name}'을(를) 나이스 개인결재선 목록에서 찾을 수 없습니다.\n"
+            f"나이스에 해당 이름의 개인결재선이 등록되어 있는지, [⚙️ 설정] 탭의 결재선 이름과 일치하는지 확인해 주세요."
+        )
     await safe_click(page, preset_row)
     await page.wait_for_timeout(800)
 
