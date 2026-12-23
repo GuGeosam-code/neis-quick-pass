@@ -15,7 +15,7 @@ if (-not (Test-Path $Py)) {
     }
 }
 
-$AppName = "나이스간편복무출장"
+$AppName = "간편복무"
 $DistRoot = Join-Path $Root "dist"
 $ExePath = Join-Path $DistRoot "$AppName.exe"
 $IconPath = Join-Path $Root "app_icon.ico"

@@ -8,6 +8,7 @@
 import calendar
 import json
 import os
+import subprocess
 import re
 import sys
 import threading
@@ -215,9 +216,9 @@ class CalendarPopup(tk.Toplevel):
 class QuickBokmuApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("나이스 간편 복무·출장 상신 (NEIS Quick Pass)")
-        self.geometry("680x640")
-        self.minsize(640, 590)
+        self.title("간편복무")
+        self.geometry("720x660")
+        self.minsize(680, 610)
         self._apply_window_icon()
 
         self.style = ttk.Style()
@@ -270,7 +271,7 @@ class QuickBokmuApp(tk.Tk):
 
         title_lbl = tk.Label(
             top_row,
-            text="🏫 나이스 간편 복무·출장 상신",
+            text="🏫 간편복무",
             font=("맑은 고딕", 14, "bold"),
             fg="#ECF0F1",
             bg="#2C3E50",
@@ -469,6 +470,10 @@ class QuickBokmuApp(tk.Tk):
         self.tab_settings = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.tab_settings, text=" ⚙️ 설정 ")
         self._init_settings_tab()
+
+        self.tab_help = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(self.tab_help, text=" ❓ 도움말 ")
+        self._init_help_tab()
 
     def _open_calendar(self, target_var: tk.StringVar, anchor_widget=None, sync_end_var: tk.StringVar = None):
         CalendarPopup(self, target_var, anchor_widget=anchor_widget, sync_end_var=sync_end_var)
@@ -1023,6 +1028,13 @@ class QuickBokmuApp(tk.Tk):
         self.chuljang_reason = tk.StringVar(value="")
         self._make_phrase_combo(r_frame, "chuljang_reason", self.chuljang_reason, "담당자 협의회 참석")
 
+        comp_frame = ttk.Frame(t)
+        comp_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(comp_frame, text="동반 출장자:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        self.chuljang_companions = tk.StringVar(value="")
+        ttk.Entry(comp_frame, textvariable=self.chuljang_companions, width=24).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Label(comp_frame, text=" (선택 · 쉼표 구분, 예: 홍길동, 김영희)", foreground="#7F8C8D").pack(side=tk.LEFT)
+
         l_frame = ttk.Frame(t)
         l_frame.pack(fill=tk.X, pady=4)
         ttk.Label(l_frame, text="적용 결재선:", width=10).pack(side=tk.LEFT)
@@ -1337,6 +1349,109 @@ class QuickBokmuApp(tk.Tk):
         messagebox.showinfo("성공", "설정이 저장되었습니다.")
 
     # ─────────────────────────────────────────────────────────────
+    # [탭 8] 도움말 (사용법 · 결재선 등록 · 보안 안내)
+    # ─────────────────────────────────────────────────────────────
+    def _init_help_tab(self):
+        t = self.tab_help
+
+        box = ttk.Frame(t)
+        box.pack(fill=tk.BOTH, expand=True)
+
+        scroll = ttk.Scrollbar(box, orient=tk.VERTICAL)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        txt = tk.Text(
+            box,
+            height=19,
+            wrap=tk.WORD,
+            font=("맑은 고딕", 9),
+            bg="#FAFAFA",
+            fg="#222222",
+            relief=tk.SOLID,
+            bd=1,
+            padx=12,
+            pady=10,
+            yscrollcommand=scroll.set,
+        )
+        txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.config(command=txt.yview)
+
+        txt.tag_configure("h1", font=("맑은 고딕", 10, "bold"), foreground="#1B4F72", spacing1=8, spacing3=3)
+        txt.tag_configure("bold", font=("맑은 고딕", 9, "bold"), foreground="#111111")
+        txt.tag_configure("warn", font=("맑은 고딕", 9, "bold"), foreground="#B03A2E")
+        txt.tag_configure("muted", font=("맑은 고딕", 8), foreground="#566573")
+
+        sections = [
+            ("1. 최초 1회 준비사항", [
+                ("• ", "normal"), ("Chrome 브라우저", "bold"), (" 설치 및 ", "normal"), ("C:\\GPKI", "bold"), (" 인증서 준비\n", "normal"),
+                ("• ", "normal"), ("[⚙️ 설정] 탭", "bold"), ("에서 시도교육청, 학교명, 인증서 성명, 연락처, 인증서 비밀번호 저장\n", "normal"),
+                ("• ", "normal"), ("[🕒 일과표] 탭", "bold"), ("에서 출퇴근·교시 종료 시각 저장 → 복무 원클릭 버튼에 자동 반영\n", "normal"),
+            ]),
+            ("2. 나이스 개인결재선 등록 방법 (필수)", [
+                ("① 나이스 접속 → ", "normal"), ("[복무] → [개인근무상황관리]", "bold"), ("(또는 개인출장관리) → [신청] 클릭\n", "normal"),
+                ("② 신청 창에서 ", "normal"), ("[결재선 지정] → [개인결재선 관리]", "bold"), (" 메뉴 진입\n", "normal"),
+                ("③ 자주 쓰는 결재선을 이름 붙여 저장 (예: ", "normal"), ("조퇴, 휴가, 연구, 출장", "bold"), (")\n", "normal"),
+                ("   ※ 주의: ", "warn"), ("최종 결재자(교감·교장 등)의 결재 유형이 반드시 ‘결재’로 지정되어 있어야 합니다.\n", "normal"),
+                ("④ 저장한 결재선 이름을 이 앱의 ", "normal"), ("[⚙️ 설정] 탭 결재선 칸", "bold"), ("에 똑같이 입력 후 저장\n", "normal"),
+            ]),
+            ("3. 인증서 암호·개인정보 안전성 (Windows 자격 증명)", [
+                ("• 인증서 비밀번호는 ", "normal"), ("파일이나 .exe 안에 평문으로 저장되지 않습니다.\n", "bold"),
+                ("• Windows 기본 보안 저장소인 ", "normal"), ("Windows 자격 증명 관리자(DPAPI 암호화)", "bold"), ("에만 보관됩니다.\n", "normal"),
+                ("• 설정·일과표·증빙 캡처는 내 PC의 ", "normal"), ("%LOCALAPPDATA%\\neis-automation\\", "bold"), (" 폴더에만 저장되며 외부로 전송되지 않습니다.\n", "normal"),
+                ("• .exe 파일 자체에는 개인정보가 전혀 남지 않아 동료 교사에게 그대로 복사·배포해도 안전합니다.\n", "normal"),
+            ]),
+            ("4. 주요 사용 팁", [
+                ("• ", "normal"), ("🧪 연습 (미상신)", "bold"), (": 처음 사용 시 먼저 눌러 폼 입력과 증빙 캡처가 정확한지 안전하게 확인하세요.\n", "normal"),
+                ("• ", "normal"), ("동반 출장자 일괄 상신", "bold"), (": [🚗 출장] 탭의 ‘동반 출장자’ 칸에 성명을 쉼표로 입력(예: 홍길동, 김영희)하면 자동 검색·추가 후 동일시간설정까지 한 번에 처리됩니다.\n", "normal"),
+                ("• ", "normal"), ("증빙 자동 저장", "bold"), (": 상신 직전 나이스 화면이 screenshots 폴더에 PNG로 자동 기록됩니다.\n", "normal"),
+            ]),
+            ("5. 문제 해결 (FAQ)", [
+                ("• 최초 실행 시 Windows 보안 경고(SmartScreen): ", "bold"), ("[추가 정보] → [실행] 클릭\n", "normal"),
+                ("• 결재선 선택 실패 시: ", "bold"), ("나이스에 저장된 개인결재선 이름과 [⚙️ 설정] 탭 이름이 띄어쓰기까지 일치하는지 확인\n", "normal"),
+            ]),
+            ("6. 오픈소스 라이선스 및 출처 (MIT License)", [
+                ("• 본 프로그램은 ", "normal"), ("neis-automation-kit (MIT License)", "bold"), ("의 나이스 인증서 로그인·공지 팝업 처리 패턴을 참고하여 독립 데스크톱 앱으로 재구성했습니다.\n", "normal"),
+                ("• Copyright (c) 2026 간편복무(neis-quick-pass) contributors / Based on work Copyright (c) 2026 neis-automation-kit contributors\n", "muted"),
+                ("• Permission is hereby granted, free of charge, to any person obtaining a copy of this software, to deal in the Software without restriction under the MIT License, subject to including this copyright and permission notice. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND.\n", "muted"),
+            ]),
+        ]
+
+        for title, items in sections:
+            txt.insert(tk.END, f"{title}\n", "h1")
+            for text_part, tag in items:
+                if tag == "normal":
+                    txt.insert(tk.END, text_part)
+                else:
+                    txt.insert(tk.END, text_part, tag)
+
+        txt.config(state=tk.DISABLED)
+
+        btn_row = ttk.Frame(t)
+        btn_row.pack(fill=tk.X, pady=(8, 0))
+        ttk.Button(
+            btn_row,
+            text="🔐 Windows 자격 증명 관리자 열기",
+            command=self._open_credential_manager,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        ttk.Button(
+            btn_row,
+            text="📂 개인 데이터·증빙 폴더 열기",
+            command=self._open_data_dir,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
+
+    def _open_credential_manager(self):
+        try:
+            subprocess.Popen(["control", "/name", "Microsoft.CredentialManager"])
+        except Exception as e:
+            messagebox.showerror("오류", f"자격 증명 관리자를 열 수 없습니다: {e}")
+
+    def _open_data_dir(self):
+        try:
+            os.startfile(str(engine.DATA_DIR))
+        except Exception as e:
+            messagebox.showerror("오류", f"폴더를 열 수 없습니다: {e}")
+
+    # ─────────────────────────────────────────────────────────────
     # 상태 패널 및 실행 엔진 연동 (직관적 5단계 + % 진행률)
     # ─────────────────────────────────────────────────────────────
     def _build_status_panel(self):
@@ -1473,6 +1588,8 @@ class QuickBokmuApp(tk.Tk):
                 messagebox.showwarning("경고", "목적지를 입력해 주세요.")
                 return
         else:
+            raw_comp = self.chuljang_companions.get().strip()
+            companions = [x.strip() for x in raw_comp.replace(";", ",").split(",") if x.strip()] if raw_comp else []
             params = {
                 "kind": self.chuljang_kind.get(),
                 "start_date": self.chuljang_start_date.get().strip(),
@@ -1481,6 +1598,7 @@ class QuickBokmuApp(tk.Tk):
                 "end_hm": f"{self.chuljang_eh.get()}:{self.chuljang_em.get()}",
                 "place": self.chuljang_place.get(),
                 "reason": self.chuljang_reason.get(),
+                "companions": companions,
                 "approval_line": self.chuljang_line.get(),
                 "dry_run": dry_run,
             }

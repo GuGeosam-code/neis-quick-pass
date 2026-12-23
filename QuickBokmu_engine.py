@@ -574,6 +574,128 @@ async def handle_submit_approval(page: Page, modal_dialog, approval_line_name: s
     return True
 
 
+async def add_trip_companions(page: Page, modal, companions: list[str], log_cb=None):
+    """출장신청 모달의 '출장자 찾기(새 창 열림)' 팝업에서 동반 출장자를 검색·추가하고 동일시간을 설정합니다."""
+    def cb(msg):
+        if log_cb:
+            log_cb(msg)
+
+    add_open_btn = modal.locator("[role='button'][aria-label='출장자 찾기(새 창 열림)']").first
+    popup = page.locator("[role='dialog'][aria-label='출장자 선택']")
+
+    for raw_name in companions:
+        name = raw_name.strip()
+        if not name:
+            continue
+
+        # 팝업이 닫혀 있으면 열기
+        if not await popup.is_visible():
+            await safe_click(page, add_open_btn)
+            await popup.wait_for(state="visible", timeout=8000)
+            await page.wait_for_timeout(400)
+            await wait_overlay(page)
+
+        # 성명 입력 후 조회
+        name_inp = popup.locator("input[aria-label='성명']").first
+        await fill_text(page, name_inp, name)
+        search_btn = popup.locator("[role='button']:has-text('조회')").first
+        await safe_click(page, search_btn)
+        await page.wait_for_timeout(800)
+        await wait_overlay(page)
+
+        # 그리드에서 성명 정확 일치 행(재직 우선) 찾아 체크박스 좌표 획득
+        target_box = await popup.evaluate("""(el, targetName) => {
+            const rows = Array.from(el.querySelectorAll('.cl-grid-row, [role="row"]')).filter(r => {
+                const rect = r.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0 && r.querySelector('[role="checkbox"]');
+            });
+            const matches = [];
+            for (const row of rows) {
+                const cells = Array.from(row.querySelectorAll('.cl-grid-cell, [role="gridcell"], [role="cell"]'))
+                    .map(c => (c.innerText || '').trim());
+                const text = (row.innerText || '').trim();
+                // 헤더 행 제외
+                if (text.includes('부서') && text.includes('성명')) continue;
+                const exactCell = cells.some(c => c === targetName);
+                if (!exactCell && !text.includes(targetName)) continue;
+                const isActive = cells.includes('재직') || text.includes('재직');
+                const cbEl = row.querySelector('[role="checkbox"]');
+                const rect = cbEl.getBoundingClientRect();
+                matches.push({
+                    exact: exactCell,
+                    active: isActive,
+                    checked: cbEl.getAttribute('aria-checked') === 'true',
+                    x: rect.x + rect.width / 2,
+                    y: rect.y + rect.height / 2,
+                    summary: cells.filter(Boolean).join(' / ')
+                });
+            }
+            if (!matches.length) return null;
+            matches.sort((a, b) => (Number(b.exact) - Number(a.exact)) || (Number(b.active) - Number(a.active)));
+            return matches[0];
+        }""", name)
+
+        if not target_box:
+            raise RuntimeError(f"동반 출장자 '{name}'을(를) 나이스 출장자 목록에서 찾을 수 없습니다. 성명을 확인해 주세요.")
+
+        if not target_box["checked"]:
+            await page.mouse.click(target_box["x"], target_box["y"])
+            await page.wait_for_timeout(300)
+
+        # [추가] 버튼 클릭
+        confirm_add_btn = popup.locator("[role='button'][aria-label='추가']").first
+        await safe_click(page, confirm_add_btn)
+        await page.wait_for_timeout(600)
+        await wait_overlay(page)
+
+        # 알림/중복 안내 팝업이 떴다면 확인 클릭
+        alert_ok = page.locator("[role='dialog']:not([aria-label='출장신청']):not([aria-label='출장자 선택']) [role='button']:has-text('확인')").first
+        try:
+            if await alert_ok.is_visible():
+                await safe_click(page, alert_ok)
+                await page.wait_for_timeout(300)
+        except Exception:
+            pass
+
+        cb(f"   ✓ 동반 출장자 추가: {name} ({target_box.get('summary', '')})")
+
+    # 팝업이 열려 있으면 닫기
+    try:
+        if await popup.is_visible():
+            close_btn = popup.locator("[role='button']:has-text('닫기')").first
+            await safe_click(page, close_btn)
+            await page.wait_for_timeout(400)
+    except Exception:
+        pass
+
+    # 동일시간설정 클릭하여 모든 출장자 시간 일괄 동기화
+    try:
+        sync_btn = modal.locator("[role='button']:has-text('동일시간설정')").first
+        if await sync_btn.is_visible():
+            await safe_click(page, sync_btn)
+            await page.wait_for_timeout(500)
+            # 확인 팝업 대응
+            alert_ok = page.locator("[role='dialog']:not([aria-label='출장신청']) [role='button']:has-text('확인')").first
+            if await alert_ok.is_visible():
+                await safe_click(page, alert_ok)
+                await page.wait_for_timeout(300)
+            cb("   ✓ 전체 출장자 동일시간설정 적용 완료")
+    except Exception as e:
+        cb(f"   ⚠️ 동일시간설정 클릭 생략 ({str(e)[:40]})")
+
+    # 출장자 목록이 증빙 캡처에 보이도록 모달 하단으로 스크롤
+    try:
+        await modal.evaluate("""(el) => {
+            const scrollers = [el, ...el.querySelectorAll('*')].filter(n => n.scrollHeight > n.clientHeight + 20);
+            for (const s of scrollers) {
+                if (s.clientHeight > 300) s.scrollTop = s.scrollHeight;
+            }
+        }""")
+        await page.wait_for_timeout(300)
+    except Exception:
+        pass
+
+
 async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=None):
     """
     task_type: '복무' or '출장'
@@ -953,6 +1075,14 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                     await fill_text(page, modal.locator("input[aria-label='연락처']").first, contact)
                 await fill_text(page, modal.locator("input[aria-label='출장지']").first, params.get("place", ""))
                 await fill_text(page, modal.locator("input[aria-label='출장목적']").first, params["reason"])
+
+                companions = params.get("companions") or []
+                if isinstance(companions, str):
+                    companions = [x.strip() for x in companions.replace(";", ",").split(",") if x.strip()]
+                if companions:
+                    prog(68, 2, f"동반 출장자 {len(companions)}명 추가 중...")
+                    cb(f"👥 동반 출장자 추가 중: {', '.join(companions)}")
+                    await add_trip_companions(page, modal, companions, log_cb=cb)
 
                 await page.screenshot(path=str(screenshot_path))
                 prog(72, 2, "폼 작성 완료 · 증빙 저장됨")
