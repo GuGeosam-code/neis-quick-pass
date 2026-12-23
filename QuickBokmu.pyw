@@ -434,10 +434,9 @@ class QuickBokmuApp(tk.Tk):
 
     def _refresh_header_info(self):
         cert = self.config_data.get("cert_name") or "(미설정)"
-        school = self.config_data.get("school_name") or "(학교 미설정)"
         ws = self.schedule_data.get("work_start", "08:30")
         we = self.schedule_data.get("work_end", "16:30")
-        self.info_lbl.config(text=f"인증서: {cert}  |  소속: {school}  |  근무시간: {ws}~{we}")
+        self.info_lbl.config(text=f"인증서: {cert}  |  근무시간: {ws}~{we}")
 
     def _build_notebook(self):
         self.notebook = ttk.Notebook(self)
@@ -1256,8 +1255,8 @@ class QuickBokmuApp(tk.Tk):
         self.cfg_line_out.insert(0, self.config_data.get("approval_line_out", "출장"))
         self.cfg_line_out.pack(side=tk.LEFT)
 
-        # 3. 교육청 / 학교 / 연락처
-        info_box = ttk.LabelFrame(t, text=" 🏫 교육청 · 학교 · 연락처 ", padding=8)
+        # 3. 교육청 / 연락처
+        info_box = ttk.LabelFrame(t, text=" 🏫 교육청 · 연락처 ", padding=8)
         info_box.pack(fill=tk.X, pady=(0, 8))
 
         i0 = ttk.Frame(info_box)
@@ -1265,17 +1264,10 @@ class QuickBokmuApp(tk.Tk):
         ttk.Label(i0, text="시도교육청:", width=12).pack(side=tk.LEFT)
         self.cfg_office = ttk.Combobox(i0, values=list(engine.OFFICE_NEIS_URLS.keys()), width=20, state="readonly")
         self.cfg_office.set(find_office_by_url(self.config_data.get("neis_url", "")))
-        self.cfg_office.pack(side=tk.LEFT)
+        self.cfg_office.pack(side=tk.LEFT, padx=(0, 12))
 
-        i1 = ttk.Frame(info_box)
-        i1.pack(fill=tk.X, pady=2)
-        ttk.Label(i1, text="학교명:", width=12).pack(side=tk.LEFT)
-        self.cfg_school = ttk.Entry(i1, width=20)
-        self.cfg_school.insert(0, self.config_data.get("school_name", ""))
-        self.cfg_school.pack(side=tk.LEFT, padx=(0, 10))
-
-        ttk.Label(i1, text="연락처:", width=7).pack(side=tk.LEFT)
-        self.cfg_contact = ttk.Entry(i1, width=15)
+        ttk.Label(i0, text="연락처:", width=7).pack(side=tk.LEFT)
+        self.cfg_contact = ttk.Entry(i0, width=16)
         self.cfg_contact.insert(0, self.config_data.get("contact", ""))
         self.cfg_contact.pack(side=tk.LEFT)
 
@@ -1327,7 +1319,6 @@ class QuickBokmuApp(tk.Tk):
         office = self.cfg_office.get()
         updates = {
             "neis_url": engine.OFFICE_NEIS_URLS.get(office, engine.DEFAULT_CONFIG["neis_url"]),
-            "school_name": self.cfg_school.get().strip(),
             "cert_name": self.cfg_cert_name.get().strip(),
             "contact": self.cfg_contact.get().strip(),
             "approval_line": self.cfg_line_bokmu.get().strip(),
@@ -1384,7 +1375,7 @@ class QuickBokmuApp(tk.Tk):
         sections = [
             ("1. 최초 1회 준비사항", [
                 ("• ", "normal"), ("Chrome 브라우저", "bold"), (" 설치 및 ", "normal"), ("C:\\GPKI", "bold"), (" 인증서 준비\n", "normal"),
-                ("• ", "normal"), ("[⚙️ 설정] 탭", "bold"), ("에서 시도교육청, 학교명, 인증서 성명, 연락처, 인증서 비밀번호 저장\n", "normal"),
+                ("• ", "normal"), ("[⚙️ 설정] 탭", "bold"), ("에서 시도교육청, 연락처, 인증서 성명, 인증서 비밀번호 저장\n", "normal"),
                 ("• ", "normal"), ("[🕒 일과표] 탭", "bold"), ("에서 출퇴근·교시 종료 시각 저장 → 복무 원클릭 버튼에 자동 반영\n", "normal"),
             ]),
             ("2. 나이스 개인결재선 등록 방법 (필수)", [

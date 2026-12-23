@@ -60,7 +60,6 @@ OFFICE_NEIS_URLS = {
 
 DEFAULT_CONFIG = {
     "neis_url": "https://dje.neis.go.kr/jsp/main.jsp",
-    "school_name": "",
     "cert_name": "",
     "contact": "",
     "approval_line": "조퇴",
