@@ -1,6 +1,11 @@
 # 간편복무 (NEIS Quick Pass)
 
-교원의 나이스(NEIS) 반복 복무·출장 상신 업무를 **백그라운드(크롬 창 숨김) 원클릭**으로 처리하는 Windows 데스크톱 앱입니다.
+교원의 나이스(NEIS) 반복 복무·출장 상신 업무를 **백그라운드(브라우저 창 숨김) 원클릭**으로 처리하는 Windows 데스크톱 앱입니다.
+
+## 다운로드 (Windows)
+* **바로 다운로드 (`v1.0.0`, 55.7 MB)**: [GanpyeonBokmu_v1.0.0.exe](https://github.com/GuGeosam-code/neis-quick-pass/releases/download/v1.0.0/GanpyeonBokmu_v1.0.0.exe)
+* **릴리즈 페이지 (설치·사용 안내 포함)**: [v1.0.0 Release Notes](https://github.com/GuGeosam-code/neis-quick-pass/releases/tag/v1.0.0)
+* 최초 실행 시 Windows SmartScreen 경고가 나타나면 **[추가 정보] → [실행]**을 눌러 실행하세요.
 
 ## 주요 기능
 * **📋 복무 신청**: 조퇴·외출·지각·병조퇴·병외출·병지각 (우리 학교 일과표 기반 교시별 원클릭 프리셋 지원)
