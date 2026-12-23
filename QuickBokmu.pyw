@@ -1279,7 +1279,7 @@ class QuickBokmuApp(tk.Tk):
         notice = tk.Label(
             t,
             text="⚠️ [필독] 1. 나이스 개인결재선에서 마지막 결재자는 반드시 '결재'(검토 X)로 지정되어야 합니다.\n"
-                 "         2. 학교 밖(가정 등)에서는 EVPN 로그인 후 실행하세요. (Chrome 브라우저 필수)",
+                 "         2. 학교 밖(가정 등)에서는 EVPN 로그인 후 실행하세요. (Chrome·Edge·웨일 등 Chromium 브라우저 자동 지원)",
             font=("맑은 고딕", 8),
             fg="#C0392B",
             justify="left",
@@ -1374,7 +1374,7 @@ class QuickBokmuApp(tk.Tk):
 
         sections = [
             ("1. 최초 1회 준비사항", [
-                ("• ", "normal"), ("Chrome 브라우저", "bold"), (" 설치 및 ", "normal"), ("C:\\GPKI", "bold"), (" 인증서 준비\n", "normal"),
+                ("• ", "normal"), ("Chromium 기반 브라우저", "bold"), (" (Chrome·Edge·웨일·Brave 등 자동 감지) 및 ", "normal"), ("C:\\GPKI", "bold"), (" 인증서 준비\n", "normal"),
                 ("• ", "normal"), ("[⚙️ 설정] 탭", "bold"), ("에서 시도교육청, 연락처, 인증서 성명, 인증서 비밀번호 저장\n", "normal"),
                 ("• ", "normal"), ("[🕒 일과표] 탭", "bold"), ("에서 출퇴근·교시 종료 시각 저장 → 복무 원클릭 버튼에 자동 반영\n", "normal"),
             ]),

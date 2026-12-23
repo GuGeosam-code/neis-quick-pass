@@ -703,6 +703,88 @@ async def add_trip_companions(page: Page, modal, companions: list[str], log_cb=N
         pass
 
 
+async def launch_chromium_context(p, log_cb=None):
+    """Chrome · Edge · 네이버 웨일 · Brave · Vivaldi 등 설치된 Chromium 기반 브라우저를 자동 탐지해 실행합니다."""
+    def cb(msg):
+        if log_cb:
+            log_cb(msg)
+
+    local_app = Path(os.environ.get("LOCALAPPDATA", ""))
+    prog_files = Path(os.environ.get("PROGRAMFILES", r"C:\Program Files"))
+    prog_files_x86 = Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"))
+
+    candidates = [
+        ("Chrome", "chrome", {"channel": "chrome"}),
+        ("Microsoft Edge", "msedge", {"channel": "msedge"}),
+    ]
+
+    extra_browsers = [
+        ("네이버 웨일", "whale", [
+            prog_files / "Naver" / "Naver Whale" / "Application" / "whale.exe",
+            prog_files_x86 / "Naver" / "Naver Whale" / "Application" / "whale.exe",
+            local_app / "Naver" / "Naver Whale" / "Application" / "whale.exe",
+        ]),
+        ("Brave", "brave", [
+            prog_files / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+            prog_files_x86 / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+            local_app / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+        ]),
+        ("Vivaldi", "vivaldi", [
+            local_app / "Vivaldi" / "Application" / "vivaldi.exe",
+            prog_files / "Vivaldi" / "Application" / "vivaldi.exe",
+        ]),
+        ("Opera", "opera", [
+            local_app / "Programs" / "Opera" / "opera.exe",
+            prog_files / "Opera" / "opera.exe",
+        ]),
+    ]
+    for label, tag, paths in extra_browsers:
+        for exe in paths:
+            if exe.is_file():
+                candidates.append((label, tag, {"executable_path": str(exe)}))
+                break
+
+    candidates.append(("Chromium", "chromium", {}))
+
+    common_kwargs = dict(
+        headless=True,
+        slow_mo=30,
+        args=[
+            "--profile-directory=Default",
+            "--disable-blink-features=AutomationControlled",
+            "--disable-features=PrivateNetworkAccessForNavigations,PrivateNetworkAccessPermissionPrompt,PermissionChip",
+            "--disable-web-security",
+            "--allow-running-insecure-content",
+            "--test-type",
+            "--noerrdialogs",
+            "--window-size=1440,900",
+        ],
+        ignore_default_args=["--enable-automation", "--no-sandbox"],
+        viewport={"width": 1440, "height": 900},
+    )
+
+    last_err = None
+    for label, tag, opts in candidates:
+        prof_dir = PROFILE_DIR if tag == "chrome" else (PROFILE_DIR.parent / f"profile_{tag}")
+        prof_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            ctx = await p.chromium.launch_persistent_context(
+                user_data_dir=prof_dir,
+                **opts,
+                **common_kwargs,
+            )
+            cb(f"🌐 브라우저 엔진: {label}")
+            return ctx
+        except Exception as e:
+            last_err = e
+            continue
+
+    raise RuntimeError(
+        "사용 가능한 Chromium 기반 브라우저(Chrome, Microsoft Edge, 네이버 웨일 등)를 찾을 수 없습니다.\n"
+        f"브라우저 설치 상태를 확인해 주세요. (원인: {str(last_err)[:120]})"
+    )
+
+
 async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=None):
     """
     task_type: '복무' or '출장'
@@ -727,24 +809,7 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
     cb(f"🚀 나이스 백그라운드 연결 중... (모드: {'연습' if dry_run else '실제 상신'})")
 
     async with async_playwright() as p:
-        context = await p.chromium.launch_persistent_context(
-            user_data_dir=PROFILE_DIR,
-            channel="chrome",
-            headless=True,
-            slow_mo=30,
-            args=[
-                "--profile-directory=Default",
-                "--disable-blink-features=AutomationControlled",
-                "--disable-features=PrivateNetworkAccessForNavigations,PrivateNetworkAccessPermissionPrompt,PermissionChip",
-                "--disable-web-security",
-                "--allow-running-insecure-content",
-                "--test-type",
-                "--noerrdialogs",
-                "--window-size=1440,900",
-            ],
-            ignore_default_args=["--enable-automation", "--no-sandbox"],
-            viewport={"width": 1440, "height": 900},
-        )
+        context = await launch_chromium_context(p, log_cb=cb)
         page = context.pages[0] if context.pages else await context.new_page()
         await page.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
 

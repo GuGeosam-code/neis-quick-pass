@@ -14,7 +14,7 @@
 * **🔒 개인정보 및 보안 격리**: 인증서 암호는 Windows 자격 증명 관리자(`keyring`)에 저장, 설정·프로필·증빙 캡처는 각 PC의 `%LOCALAPPDATA%\neis-automation\`에 저장
 
 ## 사전 준비 (사용자 PC)
-1. **Chrome 브라우저** 설치
+1. **Chromium 기반 브라우저** (Chrome, Microsoft Edge, 네이버 웨일, Brave 등 자동 탐지 — Windows 기본 Edge 바로 지원)
 2. **GPKI 인증서** (`C:\GPKI\Certificate\class2`) 보유
 3. 나이스(NEIS)에 본인 **개인결재선 프리셋**(예: `조퇴`, `연구`, `출장`) 사전 등록
    * ⚠️ 개인결재선의 **최종 결재자는 반드시 `결재`**(검토 X)로 지정되어 있어야 합니다.
