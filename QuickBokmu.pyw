@@ -418,6 +418,10 @@ class QuickBokmuApp(tk.Tk):
             self.notebook.select(self.tab_chuljang)
             if kind:
                 self.chuljang_kind.set(kind)
+            if "no_travel_fee" in rec:
+                self.chuljang_travel_fee.set("부지급" if rec.get("no_travel_fee") else "지급")
+            if "gov_car" in rec:
+                self.chuljang_gov_car.set(bool(rec.get("gov_car")))
             if place:
                 self.chuljang_place.set(place)
             self.chuljang_reason.set(reason)
@@ -502,23 +506,35 @@ class QuickBokmuApp(tk.Tk):
         self.bokmu_tpl_frame.pack(fill=tk.X, pady=(0, 10))
         self._build_bokmu_schedule_buttons()
 
-        # 2. 복무 구분
+        # 2. 복무 구분 (시간 복무 + 종일 연가/병가/공가)
         k_frame = ttk.Frame(t)
-        k_frame.pack(fill=tk.X, pady=4)
+        k_frame.pack(fill=tk.X, pady=(4, 2))
         ttk.Label(k_frame, text="복무 구분:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
         self.bokmu_kind = tk.StringVar(value="조퇴")
         for k in ["조퇴", "외출", "지각", "병조퇴", "병외출", "병지각"]:
-            ttk.Radiobutton(k_frame, text=k, value=k, variable=self.bokmu_kind).pack(side=tk.LEFT, padx=4)
+            ttk.Radiobutton(k_frame, text=k, value=k, variable=self.bokmu_kind, command=self._on_bokmu_kind_change).pack(side=tk.LEFT, padx=4)
 
-        # 3. 날짜
+        k_frame2 = ttk.Frame(t)
+        k_frame2.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(k_frame2, text="", width=10).pack(side=tk.LEFT)
+        for k in ["연가", "병가", "공가"]:
+            ttk.Radiobutton(k_frame2, text=k, value=k, variable=self.bokmu_kind, command=self._on_bokmu_kind_change).pack(side=tk.LEFT, padx=4)
+        ttk.Label(k_frame2, text=" (연가·병가: 종일/다일 · 공가: 시간/종일)", foreground="#7F8C8D").pack(side=tk.LEFT, padx=(4, 0))
+
+        # 3. 날짜 (단일일 또는 다일 기간)
         d_frame = ttk.Frame(t)
         d_frame.pack(fill=tk.X, pady=4)
-        ttk.Label(d_frame, text="신청 일자:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
-        self.bokmu_date = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
-        ttk.Entry(d_frame, textvariable=self.bokmu_date, width=12).pack(side=tk.LEFT)
-        self._add_cal_btn(d_frame, self.bokmu_date)
-        ttk.Button(d_frame, text="오늘", command=lambda: self.bokmu_date.set(datetime.now().strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
-        ttk.Button(d_frame, text="내일", command=lambda: self.bokmu_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"))).pack(side=tk.LEFT, padx=2)
+        ttk.Label(d_frame, text="신청 기간:", width=10, font=("맑은 고딕", 9, "bold")).pack(side=tk.LEFT)
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        self.bokmu_date = tk.StringVar(value=today_str)
+        self.bokmu_end_date = tk.StringVar(value=today_str)
+        ttk.Entry(d_frame, textvariable=self.bokmu_date, width=11).pack(side=tk.LEFT)
+        self._add_cal_btn(d_frame, self.bokmu_date, sync_end_var=self.bokmu_end_date)
+        ttk.Label(d_frame, text="~").pack(side=tk.LEFT, padx=2)
+        ttk.Entry(d_frame, textvariable=self.bokmu_end_date, width=11).pack(side=tk.LEFT, padx=(4, 0))
+        self._add_cal_btn(d_frame, self.bokmu_end_date)
+        ttk.Button(d_frame, text="오늘", command=lambda: (self.bokmu_date.set(datetime.now().strftime("%Y-%m-%d")), self.bokmu_end_date.set(datetime.now().strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
+        ttk.Button(d_frame, text="내일", command=lambda: (self.bokmu_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")), self.bokmu_end_date.set((datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")))).pack(side=tk.LEFT, padx=2)
 
         # 4. 시간
         time_frame = ttk.Frame(t)
@@ -614,6 +630,13 @@ class QuickBokmuApp(tk.Tk):
             text=f"병원 조퇴 ({hosp_st}~)",
             command=lambda s=hosp_st, e=we: self._apply_bokmu_tpl("병조퇴", s, e, "병원 진료"),
         ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+
+    def _on_bokmu_kind_change(self):
+        kind = self.bokmu_kind.get()
+        if kind in ("연가", "병가", "공가"):
+            ws = self.schedule_data.get("work_start", "08:30")
+            we = self.schedule_data.get("work_end", "16:30")
+            self._set_bokmu_time(ws, we)
 
     def _set_bokmu_time(self, st: str, et: str):
         sh, sm = engine.round_to_step(st).split(":")
@@ -978,6 +1001,13 @@ class QuickBokmuApp(tk.Tk):
         self.chuljang_kind = tk.StringVar(value="국내출장(관내)")
         ttk.Radiobutton(k_frame, text="관내출장", value="국내출장(관내)", variable=self.chuljang_kind, command=self._on_chuljang_kind_change).pack(side=tk.LEFT, padx=4)
         ttk.Radiobutton(k_frame, text="관외출장", value="국내출장(관외)", variable=self.chuljang_kind, command=self._on_chuljang_kind_change).pack(side=tk.LEFT, padx=4)
+        ttk.Label(k_frame, text="|", foreground="#BDC3C7").pack(side=tk.LEFT, padx=6)
+        self.chuljang_travel_fee = tk.StringVar(value="지급")
+        ttk.Radiobutton(k_frame, text="여비지급", value="지급", variable=self.chuljang_travel_fee).pack(side=tk.LEFT, padx=3)
+        ttk.Radiobutton(k_frame, text="여비부지급", value="부지급", variable=self.chuljang_travel_fee).pack(side=tk.LEFT, padx=3)
+        ttk.Label(k_frame, text="|", foreground="#BDC3C7").pack(side=tk.LEFT, padx=6)
+        self.chuljang_gov_car = tk.BooleanVar(value=False)
+        ttk.Checkbutton(k_frame, text="공용차량 이용", variable=self.chuljang_gov_car).pack(side=tk.LEFT, padx=3)
 
         d_frame = ttk.Frame(t)
         d_frame.pack(fill=tk.X, pady=4)
@@ -1534,9 +1564,13 @@ class QuickBokmuApp(tk.Tk):
             return
 
         if task_type == "복무":
+            s_d = self.bokmu_date.get().strip()
+            e_d = self.bokmu_end_date.get().strip() or s_d
             params = {
                 "kind": self.bokmu_kind.get(),
-                "date": self.bokmu_date.get(),
+                "date": s_d,
+                "start_date": s_d,
+                "end_date": e_d,
                 "start_hm": f"{self.bokmu_sh.get()}:{self.bokmu_sm.get()}",
                 "end_hm": f"{self.bokmu_eh.get()}:{self.bokmu_em.get()}",
                 "reason": self.bokmu_reason.get(),
@@ -1583,6 +1617,8 @@ class QuickBokmuApp(tk.Tk):
             companions = [x.strip() for x in raw_comp.replace(";", ",").split(",") if x.strip()] if raw_comp else []
             params = {
                 "kind": self.chuljang_kind.get(),
+                "no_travel_fee": (self.chuljang_travel_fee.get() == "부지급"),
+                "gov_car": bool(self.chuljang_gov_car.get()),
                 "start_date": self.chuljang_start_date.get().strip(),
                 "end_date": self.chuljang_end_date.get().strip(),
                 "start_hm": f"{self.chuljang_sh.get()}:{self.chuljang_sm.get()}",

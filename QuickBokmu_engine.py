@@ -220,6 +220,9 @@ def record_submission_history(task_type: str, params: dict) -> dict:
         "approval_line": params.get("approval_line", ""),
         "dry_run": bool(params.get("dry_run", False)),
     }
+    if task_type == "출장":
+        rec["no_travel_fee"] = bool(params.get("no_travel_fee", False))
+        rec["gov_car"] = bool(params.get("gov_car", False))
     records = hist.setdefault("records", [])
     records.insert(0, rec)
     hist["records"] = records[:50]
@@ -785,6 +788,73 @@ async def launch_chromium_context(p, log_cb=None):
     )
 
 
+async def set_trip_checkbox(page, modal, label_text: str, checked: bool, alt_labels=None, log_cb=None):
+    """출장신청 모달의 체크박스('여비지급하지않음', '공용차량 이용여부' 등)를 원하는 상태(checked)로 설정"""
+    def cb(msg):
+        if log_cb:
+            log_cb(msg)
+
+    labels_to_try = [label_text] + list(alt_labels or [])
+    sel = ", ".join(f'[role="checkbox"][aria-label*="{lb}"]' for lb in labels_to_try)
+    direct = modal.locator(sel)
+    try:
+        if await direct.count() > 0:
+            box_el = direct.first
+            cur = (await box_el.get_attribute("aria-checked")) == "true"
+            if cur != checked:
+                await safe_click(page, box_el)
+                await page.wait_for_timeout(300)
+            return
+    except Exception:
+        pass
+
+    info = await modal.evaluate("""(targetLabels) => {
+        const isVis = (el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+        };
+        const labels = Array.from(document.querySelectorAll('.cl-text, .cl-output, label, span, div'))
+            .filter(el => {
+                if (!isVis(el)) return false;
+                const txt = (el.innerText || '').trim();
+                return targetLabels.some(lb => txt === lb);
+            });
+        if (!labels.length) return null;
+        const lr = labels[0].getBoundingClientRect();
+        const ly = lr.y + lr.height / 2;
+
+        const cbs = Array.from(document.querySelectorAll('[role="checkbox"], .cl-checkbox, input[type="checkbox"]'))
+            .filter(el => {
+                if (!isVis(el)) return false;
+                const r = el.getBoundingClientRect();
+                const cy = r.y + r.height / 2;
+                return Math.abs(cy - ly) < 28 && r.x >= lr.right - 10 && r.x <= lr.right + 220;
+            })
+            .sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x);
+
+        if (!cbs.length) return null;
+        const target = cbs[0];
+        const tr = target.getBoundingClientRect();
+        const isChecked = (
+            target.getAttribute('aria-checked') === 'true' ||
+            target.classList.contains('cl-checked') ||
+            !!target.checked ||
+            !!target.querySelector('.cl-checked, [aria-checked="true"], input:checked')
+        );
+        return { x: tr.x + tr.width / 2, y: tr.y + tr.height / 2, checked: isChecked };
+    }""", labels_to_try)
+
+    if info:
+        if bool(info["checked"]) != checked:
+            await page.mouse.click(info["x"], info["y"])
+            await page.wait_for_timeout(300)
+        return
+
+    if checked:
+        raise RuntimeError(f"출장신청 화면에서 '{label_text}' 체크박스를 찾을 수 없습니다.")
+    cb(f"ℹ️ '{label_text}' 체크박스를 찾지 못해 기본값(미체크)으로 진행합니다.")
+
+
 async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=None):
     """
     task_type: '복무' or '출장'
@@ -846,34 +916,56 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                 await modal.wait_for(state="visible", timeout=10000)
 
                 prog(56, 2, "복무 구분 및 날짜 입력 중...")
-                parent_type = "병가" if params["kind"].startswith("병") else "연가"
+                kind = params["kind"]
+                if kind == "공가":
+                    parent_type = "공가"
+                elif kind.startswith("병"):
+                    parent_type = "병가"
+                else:
+                    parent_type = "연가"
+
                 if parent_type != "연가":
                     combo_parent = modal.locator('div[role="combobox"][aria-label*="근무상황대분류"]').first
                     await select_combo(page, combo_parent, parent_type)
                     await page.wait_for_timeout(1000)
-                combo_sub = modal.locator('div[role="combobox"][aria-label*="근무상황소분류"]').first
-                await select_combo(page, combo_sub, params["kind"])
 
+                combo_sub = modal.locator('div[role="combobox"][aria-label*="근무상황소분류"]').first
+                try:
+                    sub_disabled = await combo_sub.get_attribute("aria-disabled")
+                    if sub_disabled != "true":
+                        await select_combo(page, combo_sub, kind)
+                except Exception:
+                    if kind not in ("연가", "병가", "공가"):
+                        raise
+
+                start_date_val = params.get("start_date") or params["date"]
+                end_date_val = params.get("end_date") or start_date_val
                 start_date_inp = modal.locator('input[aria-label="신청기간 시작일자"]').first
                 end_date_inp = modal.locator('input[aria-label="신청기간 종료일자"]').first
-                await fill_text(page, start_date_inp, params["date"])
-                await fill_text(page, end_date_inp, params["date"])
+                await fill_text(page, start_date_inp, start_date_val)
+                await fill_text(page, end_date_inp, end_date_val)
 
                 prog(64, 2, "신청 시간 및 사유 입력 중...")
-                start_hm = round_to_step(params["start_hm"])
-                end_hm = round_to_step(params["end_hm"])
-                sh, sm = start_hm.split(":")
-                eh, em = end_hm.split(":")
+                if kind not in ("연가", "병가"):
+                    start_hm = round_to_step(params["start_hm"])
+                    end_hm = round_to_step(params["end_hm"])
+                    sh, sm = start_hm.split(":")
+                    eh, em = end_hm.split(":")
 
-                start_h_combo = modal.locator('[role="combobox"][aria-label^="시작 시"], [role="combobox"][aria-label*="시작시간"]').first
-                start_m_combo = modal.locator('[role="combobox"][aria-label^="시작 분"], [role="combobox"][aria-label*="시작분"]').first
-                end_h_combo = modal.locator('[role="combobox"][aria-label^="종료 시"], [role="combobox"][aria-label*="종료시간"]').first
-                end_m_combo = modal.locator('[role="combobox"][aria-label^="종료 분"], [role="combobox"][aria-label*="종료분"]').first
+                    start_h_combo = modal.locator('[role="combobox"][aria-label^="시작 시"], [role="combobox"][aria-label*="시작시간"]').first
+                    start_m_combo = modal.locator('[role="combobox"][aria-label^="시작 분"], [role="combobox"][aria-label*="시작분"]').first
+                    end_h_combo = modal.locator('[role="combobox"][aria-label^="종료 시"], [role="combobox"][aria-label*="종료시간"]').first
+                    end_m_combo = modal.locator('[role="combobox"][aria-label^="종료 분"], [role="combobox"][aria-label*="종료분"]').first
 
-                await select_combo(page, start_h_combo, sh)
-                await select_combo(page, start_m_combo, sm)
-                await select_combo(page, end_h_combo, eh)
-                await select_combo(page, end_m_combo, em)
+                    try:
+                        if await start_h_combo.count() > 0 and (await start_h_combo.get_attribute("aria-disabled")) != "true":
+                            await select_combo(page, start_h_combo, sh)
+                            await select_combo(page, start_m_combo, sm)
+                            await select_combo(page, end_h_combo, eh)
+                            await select_combo(page, end_m_combo, em)
+                    except Exception:
+                        if kind != "공가":
+                            raise
 
                 if contact:
                     await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)
@@ -1107,10 +1199,19 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                 await select_combo(page, modal.locator("[role='combobox'][aria-label^='종료 시'], [role='combobox'][aria-label*='종료시간']").first, eh)
                 await select_combo(page, modal.locator("[role='combobox'][aria-label^='종료 분'], [role='combobox'][aria-label*='종료분']").first, em)
 
-                prog(64, 2, "출장종류·출장지·목적 입력 중...")
+                prog(64, 2, "출장종류·여비·출장지·목적 입력 중...")
                 cb("🏷️ 출장종류 선택 중...")
                 kind_combo = modal.locator("div[role='combobox'][aria-label*='출장종류']").first
                 await select_combo(page, kind_combo, params["kind"])
+
+                no_fee = bool(params.get("no_travel_fee", False))
+                cb(f"💰 여비 구분 설정 중: {'여비부지급 (여비지급하지않음 체크)' if no_fee else '여비지급'}")
+                await set_trip_checkbox(page, modal, "여비지급하지않음", no_fee, alt_labels=["여비부지급"], log_cb=cb)
+
+                gov_car = bool(params.get("gov_car", False))
+                if gov_car:
+                    cb("🚐 공용차량 이용여부 체크 중...")
+                await set_trip_checkbox(page, modal, "공용차량 이용여부", gov_car, alt_labels=["공용차량"], log_cb=cb)
 
                 cb("⏱️ 출장 일수·시간 자동 보정...")
                 try:
