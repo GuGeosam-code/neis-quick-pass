@@ -3,12 +3,12 @@
 교원의 나이스(NEIS) 반복 복무·출장 상신 업무를 **백그라운드(브라우저 창 숨김) 원클릭**으로 처리하는 Windows 데스크톱 앱입니다.
 
 ## 다운로드 (Windows)
-* **바로 다운로드 (`v1.0.1`, 최신)**: [GanpyeonBokmu_v1.0.1.exe](https://github.com/GuGeosam-code/neis-quick-pass/releases/download/v1.0.1/GanpyeonBokmu_v1.0.1.exe)
-* **릴리즈 페이지 (설치·사용 안내 포함)**: [v1.0.1 Release Notes](https://github.com/GuGeosam-code/neis-quick-pass/releases/tag/v1.0.1)
+* **바로 다운로드 (`v1.0.2`, 최신)**: [GanpyeonBokmu_v1.0.2.exe](https://github.com/GuGeosam-code/neis-quick-pass/releases/download/v1.0.2/GanpyeonBokmu_v1.0.2.exe)
+* **릴리즈 페이지 (설치·사용 안내 포함)**: [v1.0.2 Release Notes](https://github.com/GuGeosam-code/neis-quick-pass/releases/tag/v1.0.2)
 * 최초 실행 시 Windows SmartScreen 경고가 나타나면 **[추가 정보] → [실행]**을 눌러 실행하세요.
 
 ## 주요 기능
-* **📋 복무 신청**: 조퇴·외출·지각·병조퇴·병외출·병지각 + 종일/다일 **연가·병가·공가** (우리 학교 일과표 기반 교시별 원클릭 프리셋 지원)
+* **📋 복무 신청**: 조퇴·외출·지각·병조퇴·병외출·병지각(`조퇴` 결재선) + 종일/다일 **연가·병가·공가**(`휴가` 결재선 자동 전환, 우리 학교 일과표 기반 교시별 원클릭 프리셋 지원)
 * **⏰ 초과근무**: 시간외 근무·휴일 근무 (퇴근 시각 기준 1~5시간 빠른 선택, 기본 결재선 `조퇴`)
 * **📚 41조연수**: 교육공무원법 제41조 연수 기간·목적지·사유 입력 (기본 결재선 `연구`)
 * **🚗 출장 신청**: 관내·관외 출장 (**여비지급/여비부지급·공용차량 이용** 선택, 단시간 출장 0일 자동 보정, 동반 출장자 일괄 추가·동일시간설정 지원)

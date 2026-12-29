@@ -573,7 +573,7 @@ class QuickBokmuApp(tk.Tk):
         ttk.Label(l_frame, text="적용 결재선:", width=10).pack(side=tk.LEFT)
         self.bokmu_line = tk.StringVar(value=self.config_data.get("approval_line", "조퇴"))
         ttk.Entry(l_frame, textvariable=self.bokmu_line, width=15).pack(side=tk.LEFT)
-        ttk.Label(l_frame, text=" (나이스 개인결재선 프리셋 이름)", foreground="#7F8C8D").pack(side=tk.LEFT)
+        ttk.Label(l_frame, text=" (조퇴·외출·지각 / 연가·병가·공가 자동 전환)", foreground="#7F8C8D").pack(side=tk.LEFT)
 
         # 7. 실행 버튼
         act_frame = ttk.Frame(t)
@@ -637,6 +637,10 @@ class QuickBokmuApp(tk.Tk):
             ws = self.schedule_data.get("work_start", "08:30")
             we = self.schedule_data.get("work_end", "16:30")
             self._set_bokmu_time(ws, we)
+            leave_line = self.config_data.get("approval_line_leave") or self.config_data.get("approval_line_special") or "휴가"
+            self.bokmu_line.set(leave_line)
+        else:
+            self.bokmu_line.set(self.config_data.get("approval_line") or "조퇴")
 
     def _set_bokmu_time(self, st: str, et: str):
         sh, sm = engine.round_to_step(st).split(":")
@@ -648,6 +652,7 @@ class QuickBokmuApp(tk.Tk):
 
     def _apply_bokmu_tpl(self, kind, st, et, reason):
         self.bokmu_kind.set(kind)
+        self._on_bokmu_kind_change()
         self._set_bokmu_time(st, et)
         self.bokmu_reason.set(reason)
 
@@ -1253,35 +1258,42 @@ class QuickBokmuApp(tk.Tk):
 
         l1 = ttk.Frame(line_box)
         l1.pack(fill=tk.X, pady=2)
-        ttk.Label(l1, text="복무 결재선:", width=13).pack(side=tk.LEFT)
-        self.cfg_line_bokmu = ttk.Entry(l1, width=12)
+        ttk.Label(l1, text="조퇴·외출:", width=11).pack(side=tk.LEFT)
+        self.cfg_line_bokmu = ttk.Entry(l1, width=11)
         self.cfg_line_bokmu.insert(0, self.config_data.get("approval_line", "조퇴"))
-        self.cfg_line_bokmu.pack(side=tk.LEFT, padx=(0, 10))
+        self.cfg_line_bokmu.pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Label(l1, text="초과근무:", width=9).pack(side=tk.LEFT)
-        self.cfg_line_ot = ttk.Entry(l1, width=12)
-        self.cfg_line_ot.insert(0, self.config_data.get("approval_line_overtime", "조퇴"))
-        self.cfg_line_ot.pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(l1, text="연가·병가·공가:", width=13).pack(side=tk.LEFT)
+        self.cfg_line_leave = ttk.Entry(l1, width=11)
+        self.cfg_line_leave.insert(0, self.config_data.get("approval_line_leave", self.config_data.get("approval_line_special", "휴가")))
+        self.cfg_line_leave.pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Label(l1, text="41조연수:", width=9).pack(side=tk.LEFT)
-        self.cfg_line_41 = ttk.Entry(l1, width=12)
-        self.cfg_line_41.insert(0, self.config_data.get("approval_line_41", "연구"))
-        self.cfg_line_41.pack(side=tk.LEFT)
+        ttk.Label(l1, text="특별휴가:", width=9).pack(side=tk.LEFT)
+        self.cfg_line_sp = ttk.Entry(l1, width=11)
+        self.cfg_line_sp.insert(0, self.config_data.get("approval_line_special", "휴가"))
+        self.cfg_line_sp.pack(side=tk.LEFT)
 
         l2 = ttk.Frame(line_box)
         l2.pack(fill=tk.X, pady=2)
-        ttk.Label(l2, text="특별휴가:", width=13).pack(side=tk.LEFT)
-        self.cfg_line_sp = ttk.Entry(l2, width=12)
-        self.cfg_line_sp.insert(0, self.config_data.get("approval_line_special", "휴가"))
-        self.cfg_line_sp.pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(l2, text="초과근무:", width=11).pack(side=tk.LEFT)
+        self.cfg_line_ot = ttk.Entry(l2, width=11)
+        self.cfg_line_ot.insert(0, self.config_data.get("approval_line_overtime", "조퇴"))
+        self.cfg_line_ot.pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Label(l2, text="관내출장:", width=9).pack(side=tk.LEFT)
-        self.cfg_line_in = ttk.Entry(l2, width=12)
+        ttk.Label(l2, text="41조연수:", width=13).pack(side=tk.LEFT)
+        self.cfg_line_41 = ttk.Entry(l2, width=11)
+        self.cfg_line_41.insert(0, self.config_data.get("approval_line_41", "연구"))
+        self.cfg_line_41.pack(side=tk.LEFT, padx=(0, 8))
+
+        l3 = ttk.Frame(line_box)
+        l3.pack(fill=tk.X, pady=2)
+        ttk.Label(l3, text="관내출장:", width=11).pack(side=tk.LEFT)
+        self.cfg_line_in = ttk.Entry(l3, width=11)
         self.cfg_line_in.insert(0, self.config_data.get("approval_line_in", "출장"))
-        self.cfg_line_in.pack(side=tk.LEFT, padx=(0, 10))
+        self.cfg_line_in.pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Label(l2, text="관외출장:", width=9).pack(side=tk.LEFT)
-        self.cfg_line_out = ttk.Entry(l2, width=12)
+        ttk.Label(l3, text="관외출장:", width=13).pack(side=tk.LEFT)
+        self.cfg_line_out = ttk.Entry(l3, width=11)
         self.cfg_line_out.insert(0, self.config_data.get("approval_line_out", "출장"))
         self.cfg_line_out.pack(side=tk.LEFT)
 
@@ -1352,6 +1364,7 @@ class QuickBokmuApp(tk.Tk):
             "cert_name": self.cfg_cert_name.get().strip(),
             "contact": self.cfg_contact.get().strip(),
             "approval_line": self.cfg_line_bokmu.get().strip(),
+            "approval_line_leave": self.cfg_line_leave.get().strip(),
             "approval_line_special": self.cfg_line_sp.get().strip(),
             "approval_line_overtime": self.cfg_line_ot.get().strip(),
             "approval_line_41": self.cfg_line_41.get().strip(),
@@ -1360,7 +1373,7 @@ class QuickBokmuApp(tk.Tk):
         }
         engine.save_config_safe(updates)
         self.config_data.update(updates)
-        self.bokmu_line.set(updates["approval_line"] or "조퇴")
+        self._on_bokmu_kind_change()
         self.sp_line.set(updates["approval_line_special"] or "휴가")
         self.ot_line.set(updates["approval_line_overtime"] or "조퇴")
         self.f41_line.set(updates["approval_line_41"] or "연구")

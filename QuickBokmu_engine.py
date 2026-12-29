@@ -63,6 +63,7 @@ DEFAULT_CONFIG = {
     "cert_name": "",
     "contact": "",
     "approval_line": "조퇴",
+    "approval_line_leave": "휴가",
     "approval_line_special": "휴가",
     "approval_line_overtime": "조퇴",
     "approval_line_41": "연구",
@@ -100,6 +101,8 @@ def load_config_safe() -> dict:
             loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 data.update(loaded)
+                if "approval_line_leave" not in loaded and loaded.get("approval_line_special"):
+                    data["approval_line_leave"] = loaded["approval_line_special"]
         except Exception:
             pass
     return data
