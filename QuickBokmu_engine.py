@@ -970,11 +970,7 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                         if kind != "공가":
                             raise
 
-                if contact:
-                    await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)
-                await fill_text(page, modal.locator('input[aria-label="사유 또는 용무"]').first, params["reason"])
-
-                # 연가: 나이스 필수 '연가사유' 콤보박스 선택 (기본: 휴업일)
+                # 연가: 나이스 필수 '연가사유' 콤보박스를 연락처·사유보다 먼저 선택 (드롭다운 변경 시 연락처·사유가 초기화됨)
                 if kind == "연가":
                     leave_reason_cb = modal.locator('[role="combobox"][aria-label*="연가사유"]').first
                     if await leave_reason_cb.count() > 0 and await leave_reason_cb.is_visible():
@@ -985,6 +981,11 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                                 target_opt = params.get("leave_reason_code") or "휴업일"
                                 cb(f"🏷️ 연가사유 선택 중: {target_opt}")
                                 await select_combo(page, leave_reason_cb, target_opt)
+                                await page.wait_for_timeout(300)
+
+                if contact:
+                    await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)
+                await fill_text(page, modal.locator('input[aria-label="사유 또는 용무"]').first, params["reason"])
 
                 # 육아시간: 대상 자녀 선택 및 만8세 초과·초2 이하 체크
                 if params["kind"] == "육아시간":
