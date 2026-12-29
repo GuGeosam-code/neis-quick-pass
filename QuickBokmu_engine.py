@@ -974,6 +974,18 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                     await fill_text(page, modal.locator('input[aria-label="연락처"]').first, contact)
                 await fill_text(page, modal.locator('input[aria-label="사유 또는 용무"]').first, params["reason"])
 
+                # 연가: 나이스 필수 '연가사유' 콤보박스 선택 (기본: 휴업일)
+                if kind == "연가":
+                    leave_reason_cb = modal.locator('[role="combobox"][aria-label*="연가사유"]').first
+                    if await leave_reason_cb.count() > 0 and await leave_reason_cb.is_visible():
+                        dis = await leave_reason_cb.get_attribute("aria-disabled")
+                        if dis != "true":
+                            cur_txt = (await leave_reason_cb.inner_text()).strip()
+                            if cur_txt in ("", "선택"):
+                                target_opt = params.get("leave_reason_code") or "휴업일"
+                                cb(f"🏷️ 연가사유 선택 중: {target_opt}")
+                                await select_combo(page, leave_reason_cb, target_opt)
+
                 # 육아시간: 대상 자녀 선택 및 만8세 초과·초2 이하 체크
                 if params["kind"] == "육아시간":
                     await select_child(page, modal, params.get("child", "").strip() or None, log_cb=cb)
@@ -1190,17 +1202,32 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                 cb("📅 출장 기간 및 시간 입력 중...")
                 start_date = params.get("start_date") or params["date"]
                 end_date = params.get("end_date") or start_date
-                await fill_text(page, modal.locator("input[aria-label*='시작일자']").first, start_date)
-                await fill_text(page, modal.locator("input[aria-label*='종료일자']").first, end_date)
+                legacy_start = modal.locator("input[aria-label*='시작일자']")
+                if await legacy_start.count() > 0:
+                    await fill_text(page, legacy_start.first, start_date)
+                    await fill_text(page, modal.locator("input[aria-label*='종료일자']").first, end_date)
+                else:
+                    # 나이스 신형 출장신청(기간정보 목록 그리드) 대응
+                    vis_inputs = [inp for inp in await modal.locator("input").all() if await inp.is_visible()]
+                    await fill_text(page, vis_inputs[0], start_date)
+                    await fill_text(page, vis_inputs[1], end_date)
 
                 start_hm = round_to_step(params["start_hm"])
                 end_hm = round_to_step(params["end_hm"])
                 sh, sm = start_hm.split(":")
                 eh, em = end_hm.split(":")
-                await select_combo(page, modal.locator("[role='combobox'][aria-label^='시작 시'], [role='combobox'][aria-label*='시작시간']").first, sh)
-                await select_combo(page, modal.locator("[role='combobox'][aria-label^='시작 분'], [role='combobox'][aria-label*='시작분']").first, sm)
-                await select_combo(page, modal.locator("[role='combobox'][aria-label^='종료 시'], [role='combobox'][aria-label*='종료시간']").first, eh)
-                await select_combo(page, modal.locator("[role='combobox'][aria-label^='종료 분'], [role='combobox'][aria-label*='종료분']").first, em)
+                legacy_sh = modal.locator("[role='combobox'][aria-label^='시작 시'], [role='combobox'][aria-label*='시작시간']")
+                if await legacy_sh.count() > 0:
+                    await select_combo(page, legacy_sh.first, sh)
+                    await select_combo(page, modal.locator("[role='combobox'][aria-label^='시작 분'], [role='combobox'][aria-label*='시작분']").first, sm)
+                    await select_combo(page, modal.locator("[role='combobox'][aria-label^='종료 시'], [role='combobox'][aria-label*='종료시간']").first, eh)
+                    await select_combo(page, modal.locator("[role='combobox'][aria-label^='종료 분'], [role='combobox'][aria-label*='종료분']").first, em)
+                else:
+                    vis_combos = [c for c in await modal.locator("[role='combobox']").all() if await c.is_visible()]
+                    await select_combo(page, vis_combos[0], sh)
+                    await select_combo(page, vis_combos[1], sm)
+                    await select_combo(page, vis_combos[2], eh)
+                    await select_combo(page, vis_combos[3], em)
 
                 prog(64, 2, "출장종류·여비·출장지·목적 입력 중...")
                 cb("🏷️ 출장종류 선택 중...")
@@ -1230,9 +1257,16 @@ async def run_submission(task_type: str, params: dict, log_cb=None, progress_cb=
                 calc_h = diff // 60
                 calc_m = diff % 60
 
-                day_inp = modal.locator("input[aria-label*='신청시간  일']").first
-                hour_inp = modal.locator("input[aria-label*='신청시간  시간']").first
-                min_inp = modal.locator("input[aria-label*='신청시간  분']").first
+                legacy_day = modal.locator("input[aria-label*='신청시간  일']")
+                if await legacy_day.count() > 0:
+                    day_inp = legacy_day.first
+                    hour_inp = modal.locator("input[aria-label*='신청시간  시간']").first
+                    min_inp = modal.locator("input[aria-label*='신청시간  분']").first
+                else:
+                    vis_inputs = [inp for inp in await modal.locator("input").all() if await inp.is_visible()]
+                    day_inp = vis_inputs[2]
+                    hour_inp = vis_inputs[3]
+                    min_inp = vis_inputs[4]
 
                 if span_days > 1:
                     await fill_text(page, day_inp, str(span_days))
